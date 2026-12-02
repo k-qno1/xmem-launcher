@@ -29,6 +29,8 @@ pub enum Group {
     Graphics,
     /// The game's own level-of-detail settings.
     Detail,
+    /// RAGE 9 engine detail (shadows, volumetrics, foliage): each optional.
+    Engine,
     Performance,
     /// How the game's memory is split between system RAM and the card.
     Memory,
@@ -102,9 +104,12 @@ pub struct Setting {
     /// A composite's choices → the values they give the settings it covers (the others go back to their defaults).
     #[serde(default)]
     pub sets: BTreeMap<String, BTreeMap<String, String>>,
-    /// A warning the row always shows (a known upstream problem with the setting).
+    /// A warning the row shows (a known upstream problem with the setting): always, or only for `caution_on`.
     #[serde(default)]
     pub caution: String,
+    /// The values (a composite's choices) `caution` is shown for; empty: every value.
+    #[serde(default)]
+    pub caution_on: Vec<String>,
 }
 
 impl Setting {
@@ -609,6 +614,7 @@ mod tests {
                 composite: false,
                 sets: BTreeMap::new(),
                 caution: String::new(),
+                caution_on: Vec::new(),
             }],
         };
         assert!(validate(&text_catalog, "TEXT_SETTING", "plain text", false).is_ok());
@@ -868,6 +874,25 @@ EXTRA_VALUE='spaces '\\'' $HOME \\ slash'\n"
     }
 
     #[test]
+    fn skip_movies_writes_the_intro_switch_or_the_bink_one() {
+        let c = Catalog::builtin().unwrap();
+        let movies = c.get("movies").unwrap();
+        let mut values = SettingsValues::default();
+        assert_eq!(current(&c, &values, movies), "none");
+        choose(&c, &mut values, movies, "intro").unwrap();
+        assert_eq!(values.curated["VICTORY_SKIP_INTRO"], "1");
+        choose(&c, &mut values, movies, "all").unwrap();
+        assert!(!values.curated.contains_key("VICTORY_SKIP_INTRO"));
+        assert_eq!(values.curated["VICTORY_SKIP_BINK"], "all");
+        // A profile saved before the choice existed shows as it.
+        let older = SettingsValues {
+            curated: [("VICTORY_SKIP_BINK".to_owned(), "1".to_owned())].into(),
+            ..SettingsValues::default()
+        };
+        assert_eq!(current(&c, &older, movies), "once");
+    }
+
+    #[test]
     fn menu_overrides_are_read_as_run_sh_takes_them() {
         let menu = menu_overrides(
             "VICTORY_OUTPUT=1920x1080\n# a comment\nMUTE=1\nBAD-NAME=1\nSPACES=a b\nEMPTY=\nMUTE=0\n",
@@ -897,7 +922,10 @@ EXTRA_VALUE='spaces '\\'' $HOME \\ slash'\n"
                 // Names that read the same in every language.
                 .filter(|text| {
                     !text.starts_with(|c: char| c.is_ascii_digit())
-                        && !matches!(*text, "Series X" | "Series S" | "FSR 4" | "Ray tracing")
+                        && !matches!(
+                            *text,
+                            "Series X" | "Series S" | "FSR 4" | "Ray tracing" | "Ultra"
+                        )
                 })
                 .collect();
             assert!(missing.is_empty(), "{language} is missing: {missing:#?}");

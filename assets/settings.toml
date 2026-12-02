@@ -3,8 +3,9 @@
 # Only switches upstream main documents (README, run.conf.default) or reads (run.sh, the emulator's code,
 # patches/mesa.patch). Anything else goes in the advanced editor. Each entry:
 #   key      the environment variable written to run.conf
-#   group    game | display | upscaling | framegen | graphics | detail | performance | memory | diagnostics | audio |
-#            controller
+#   group    game | display | upscaling | framegen | graphics | detail | engine | performance | memory | diagnostics |
+#            audio | controller
+# A bool whose `on` is "" keeps the game's own setting when on, and writes `off` to lower it (engine detail).
 #            (a page shows its groups in that order, each under its own heading)
 #   kind     bool | choice | int | resolution | text
 #   default  what upstream does when the variable is unset (the launcher writes nothing for the default)
@@ -17,7 +18,8 @@
 #   hidden   optional: no row of its own (a composite shows it)
 #   composite + sets  a launcher-side choice that writes other settings: `sets` maps each choice to the values it
 #            gives them (the ones not named go back to their defaults). Its own key is never written.
-#   caution  optional: a warning shown on the row whatever its value (a known upstream problem)
+#   caution  optional: a warning shown on the row (a known upstream problem); with `caution_on`, only for those
+#            values (a composite's choices)
 #   source   where upstream reads or documents it
 # bool: on/off are the values written. choice: choices = values, choice_labels = their names (same order).
 
@@ -35,16 +37,47 @@ help = "Which console the title believes it runs on."
 source = "run.sh"
 
 [[setting]]
+key = "movies"
+group = "game"
+kind = "choice"
+composite = true
+choices = ["none", "intro", "once", "all"]
+choice_labels = ["Don't skip", "Intro only", "All one-time movies", "All movies"]
+default = "none"
+label = "Skip movies"
+help = "Intro only skips the opening intro, straight to the menu; every other movie plays. All one-time movies also skips the logos. All movies also skips the moving menu backgrounds, which then stay dark."
+caution = "For now this also skips movies during play: upstream skips every movie that does not loop, not only the start-up ones."
+caution_on = ["once", "all"]
+source = "README; run.conf.default; crates/victory-hle/src/modules/bink.rs"
+
+[setting.sets]
+intro = { VICTORY_SKIP_INTRO = "1" }
+once = { VICTORY_SKIP_BINK = "1" }
+all = { VICTORY_SKIP_BINK = "all" }
+
+[[setting]]
 key = "VICTORY_SKIP_BINK"
 group = "game"
+hidden = true
 kind = "choice"
 choices = ["0", "1", "all"]
 choice_labels = ["Don't skip", "Logos and intro", "Logos, intro and menus"]
 default = "0"
 label = "Skip movies"
 help = "Logos and intro skips the movies that play once. Logos, intro and menus also skips the moving menu backgrounds, which then stay dark."
-caution = "For now this also skips movies during play: upstream skips every movie that does not loop, not only the start-up ones."
 source = "README; crates/victory-hle/src/modules/bink.rs"
+
+[[setting]]
+key = "VICTORY_SKIP_INTRO"
+group = "game"
+hidden = true
+kind = "bool"
+on = "1"
+off = "0"
+default = "0"
+label = "Skip the intro"
+help = "Skip only the intro movie, straight to the menu (the other movies play)."
+source = "README; run.conf.default; crates/victory-hle/src/modules/bink.rs"
 
 [[setting]]
 key = "VICTORY_MENU"
@@ -248,6 +281,18 @@ conflicts = ["VICTORY_FIDELITYFX_FRAMEGEN"]
 source = "README; run.sh"
 
 [[setting]]
+key = "VICTORY_AMBIENT_ALPHA"
+group = "graphics"
+kind = "choice"
+choices = ["0", "0.5", "1", "2", "4"]
+choice_labels = ["Game's own (off)", "0.5", "1", "2", "4"]
+default = "1"
+label = "Indoor dust and particle light"
+help = "Holds the light of dust, smoke and particles to a multiple of the light around them, so indoors they are not lit as under the open sky."
+details = "Without it the light volume for see-through surfaces and particles holds the sky's light everywhere, so the dust and smoke of a room show as white specks and a pale haze. 1 is upstream's default; 0 leaves the game's own."
+source = "README; run.conf.default; crates/victory-gpu/src/ambient.rs"
+
+[[setting]]
 key = "VICTORY_PLACED_COPIED"
 group = "graphics"
 kind = "bool"
@@ -277,8 +322,8 @@ source = "README; run.conf.default; crates/victory-gpu/src/texture.rs"
 key = "VICTORY_LOD_SCALE"
 group = "detail"
 kind = "choice"
-choices = ["", "0.75", "0.5", "0.35", "0.25"]
-choice_labels = ["1.0 (1,000 m)", "0.75 (762 m)", "0.5 (525 m)", "0.35 (382 m)", "0.25 (287 m)"]
+choices = ["", "0.75", "0.5", "0.35", "0.25", "0.15", "0.1", "0.05"]
+choice_labels = ["1.0 (1,000 m)", "0.75 (762 m)", "0.5 (525 m)", "0.35 (382 m)", "0.25 (287 m)", "0.15 (193 m)", "0.1 (145 m)", "0.05 (98 m)"]
 default = ""
 label = "Detailed model distance"
 help = "How far away detailed models are drawn; 1.0 is the game's own. Lower means fewer draws and a faster frame, with more pop-in nearby."
@@ -289,8 +334,8 @@ source = "README; crates/victory-loader/src/detail.rs"
 key = "VICTORY_SMALL_CULL"
 group = "detail"
 kind = "choice"
-choices = ["", "1.5", "2.5", "3.5"]
-choice_labels = ["The game's own (1.0)", "1.5", "2.5", "3.5"]
+choices = ["", "1.5", "2.0", "2.5", "3.5", "5.0", "8.0", "12.0", "16.0"]
+choice_labels = ["The game's own (1.0)", "1.5", "2.0", "2.5", "3.5", "5.0", "8.0", "12.0", "16.0"]
 default = ""
 label = "Small object culling"
 help = "Small objects disappear sooner the higher it is."
@@ -300,12 +345,157 @@ source = "README; crates/victory-loader/src/detail.rs"
 key = "VICTORY_VEHICLE_LOD_BIAS"
 group = "detail"
 kind = "choice"
-choices = ["", "0.5", "1", "1.5"]
-choice_labels = ["The game's own (0)", "0.5", "1.0", "1.5"]
+choices = ["", "-1.0", "0.5", "1", "1.5", "2.5", "4.0"]
+choice_labels = ["The game's own (0)", "-1.0 (more detail)", "0.5", "1.0", "1.5", "2.5", "4.0"]
 default = ""
 label = "Simpler distant vehicles"
 help = "Vehicles switch to simpler models sooner the higher it is."
 source = "README; crates/victory-loader/src/detail.rs"
+
+# --- Engine detail (RAGE 9): optional; each one unset keeps the game's own setting ---
+
+[[setting]]
+key = "VICTORY_LOW_SHADOWS"
+group = "engine"
+kind = "choice"
+choices = ["", "2048", "1536", "1280", "1024", "768", "512"]
+choice_labels = ["Game's own", "2048", "1536", "1280", "1024", "768", "512"]
+default = ""
+label = "Shadow map resolution"
+help = "Lower: softer shadows and less video memory."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_SHADOW_CASCADES"
+group = "engine"
+kind = "choice"
+choices = ["", "3", "2", "1"]
+choice_labels = ["Game's own (4)", "3", "2", "1"]
+default = ""
+label = "Shadow cascades"
+help = "How many shadow layers cover the view. Fewer: less shadow work."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_SHADOW_DIST"
+group = "engine"
+kind = "bool"
+on = ""
+off = "low"
+default = ""
+label = "Full shadow distance"
+help = "Off shortens how far shadows reach (the extended and four-cascade distances)."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_GRASS_SHADOWS"
+group = "engine"
+kind = "bool"
+on = ""
+off = "0"
+default = ""
+label = "Grass shadows"
+help = "Off: grass casts no shadows."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_SHADOW_EXTRAS"
+group = "engine"
+kind = "bool"
+on = ""
+off = "0"
+default = ""
+label = "Tinted and particle shadows"
+help = "Off: tinted see-through surfaces and particles cast no shadows."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_VOLUMETRIC_QUALITY"
+group = "engine"
+kind = "choice"
+choices = ["", "3", "2", "1", "0"]
+choice_labels = ["Game's own", "Ultra", "High", "Medium", "Low"]
+default = ""
+label = "Volumetric quality"
+help = "How finely fog and light in the air are traced and lit."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_LOW_VOLUMETRIC"
+group = "engine"
+kind = "bool"
+on = ""
+off = "1"
+default = ""
+label = "Full volumetric and reflection map"
+help = "Off forces the smallest map (128 pixels, 7 mip levels)."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_TREE_QUALITY"
+group = "engine"
+kind = "choice"
+choices = ["", "3", "2", "1", "0"]
+choice_labels = ["Game's own", "Ultra", "High", "Medium", "Low"]
+default = ""
+label = "Tree quality"
+help = "The detail of trees' levels of detail."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_TREE_TESS"
+group = "engine"
+kind = "bool"
+on = ""
+off = "0"
+default = ""
+label = "Tree tessellation"
+help = "Off: trees are not tessellated."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_FOLIAGE_TIER"
+group = "engine"
+kind = "bool"
+on = ""
+off = "0"
+default = ""
+label = "Full foliage distance"
+help = "Off uses the lowest foliage distance tier."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_TESS_LOW"
+group = "engine"
+kind = "bool"
+on = ""
+off = "1"
+default = ""
+label = "Full tessellation and deep surfaces"
+help = "Off forces tessellation and deep surface quality (deep snow, mud) to low."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_ITER_TIER"
+group = "engine"
+kind = "bool"
+on = ""
+off = "0"
+default = ""
+label = "Full subsystem iterations"
+help = "Off uses the lowest iteration-count tier the engine has for some subsystems."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_WORLD_DIST_SCALE"
+group = "engine"
+kind = "choice"
+choices = ["", "0.8", "0.6", "0.45", "0.25", "0.1", "0.05"]
+choice_labels = ["Game's own (1.0)", "0.8", "0.6", "0.45", "0.25", "0.1", "0.05"]
+default = ""
+label = "World detail distance"
+help = "Scales the distances at which the world switches to simpler models. Lower: simpler sooner, and faster."
+source = "run.conf.default; crates/victory-loader/src/detail.rs"
 
 # --- Performance ---
 

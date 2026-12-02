@@ -26,6 +26,7 @@ fn page_groups(section: &str) -> &'static [Group] {
             Group::FrameGen,
             Group::Graphics,
             Group::Detail,
+            Group::Engine,
         ],
         "Performance" => &[Group::Performance, Group::Memory, Group::Diagnostics],
         "Audio and controller" => &[Group::Audio, Group::Controller],
@@ -42,6 +43,7 @@ fn group_heading(group: Group) -> String {
         Group::FrameGen => crate::i18n::t("Frame generation"),
         Group::Graphics => crate::i18n::t("Graphics"),
         Group::Detail => crate::i18n::t("Level of detail"),
+        Group::Engine => crate::i18n::t("Engine detail"),
         Group::Performance => crate::i18n::t("Performance"),
         Group::Memory => crate::i18n::t("Memory"),
         Group::Diagnostics => crate::i18n::t("Diagnostics"),
@@ -57,6 +59,9 @@ fn group_note(group: Group) -> String {
         Group::FrameGen => {
             crate::i18n::t("Use one at a time: turning one on turns the others off.")
         }
+        Group::Engine => crate::i18n::t(
+            "Each is optional: Game's own, or on, keeps the game's setting; lower settings are faster and plainer.",
+        ),
         _ => String::new(),
     }
 }
@@ -220,8 +225,10 @@ fn model_rows(
             } else {
                 String::new()
             };
-            // A known upstream problem, whatever the value.
-            let note = match (note.is_empty(), s.caution.is_empty()) {
+            // A known upstream problem: whatever the value, or for the values it concerns.
+            let caution_shown =
+                !s.caution.is_empty() && (s.caution_on.is_empty() || s.caution_on.contains(&text));
+            let note = match (note.is_empty(), !caution_shown) {
                 (_, true) => note,
                 (true, false) => crate::i18n::t(&s.caution),
                 (false, false) => format!("{note}\n{}", crate::i18n::t(&s.caution)),
@@ -1404,7 +1411,8 @@ mod tests {
                 "UPSCALING",
                 "FRAME GENERATION",
                 "GRAPHICS",
-                "LEVEL OF DETAIL"
+                "LEVEL OF DETAIL",
+                "ENGINE DETAIL"
             ]
         );
         let framegen = |rows: &[SettingRow]| {
@@ -1439,5 +1447,62 @@ mod tests {
             apply_edit(&catalog, &mut values, "LSFGVK_PROFILE", "victory").unwrap(),
             ["VICTORY_FIDELITYFX_FRAMEGEN"]
         );
+    }
+
+    #[test]
+    fn the_skip_movies_warning_shows_only_where_it_applies() {
+        let catalog = Catalog::builtin().unwrap();
+        let mut values = SettingsValues::default();
+        let note = |values: &SettingsValues| {
+            model_rows(
+                &catalog,
+                values,
+                "Game",
+                true,
+                &TurnedOff::default(),
+                &BTreeMap::new(),
+            )
+            .into_iter()
+            .find(|row| row.key == "movies")
+            .unwrap()
+            .note
+            .to_string()
+        };
+        assert_eq!(note(&values), "");
+        apply_edit(&catalog, &mut values, "movies", "Intro only").unwrap();
+        assert_eq!(
+            note(&values),
+            "",
+            "the intro alone leaves the other movies playing"
+        );
+        apply_edit(&catalog, &mut values, "movies", "All one-time movies").unwrap();
+        assert!(note(&values).contains("during play"));
+    }
+
+    #[test]
+    fn engine_detail_toggles_keep_the_games_setting_until_turned_off() {
+        let catalog = Catalog::builtin().unwrap();
+        let mut values = SettingsValues::default();
+        let grass = |values: &SettingsValues| {
+            model_rows(
+                &catalog,
+                values,
+                "Display and graphics",
+                true,
+                &TurnedOff::default(),
+                &BTreeMap::new(),
+            )
+            .into_iter()
+            .find(|row| row.key == "VICTORY_GRASS_SHADOWS")
+            .unwrap()
+            .value
+            .to_string()
+        };
+        assert_eq!(grass(&values), "1", "on: the game's own grass shadows");
+        apply_edit(&catalog, &mut values, "VICTORY_GRASS_SHADOWS", "0").unwrap();
+        assert_eq!(values.curated["VICTORY_GRASS_SHADOWS"], "0");
+        assert_eq!(grass(&values), "0");
+        apply_edit(&catalog, &mut values, "VICTORY_GRASS_SHADOWS", "1").unwrap();
+        assert!(values.curated.is_empty(), "back on writes nothing");
     }
 }
