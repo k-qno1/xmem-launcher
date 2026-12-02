@@ -6,7 +6,7 @@ slint = { version = "=1.19.1", default-features = false, features = ["std", "com
 
 [package]
 name = "xmem-launcher"
-version = "0.1.5"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.98"
 publish = false
