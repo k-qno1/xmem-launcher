@@ -10,6 +10,9 @@ export struct SettingRow {
     options: [string], note: string, error: string,
     // choice-custom: the value is not one of the options, and `text` holds it.
     custom: bool, text: string,
+    // details: the ? button's text. heading: the group title above this row (first row of a group).
+    // enabled: false while a setting it needs is off. info: what turning it on turns off.
+    details: string, heading: string, enabled: bool, info: string,
 }
 export struct ProtonRow { path: string, label: string, detail: string }
 
@@ -18,6 +21,10 @@ export global SettingsView {
     in-out property <string> profile-kicker;
     in-out property <string> section: "Game";
     in-out property <[SettingRow]> rows: [];
+    // The setting whose ? details are open, if any.
+    in-out property <string> details-key;
+    // The in-game menu's saved settings for this profile, as "Name: value, …"; empty: none.
+    in-out property <string> menu-overrides;
     in-out property <string> message;
     in-out property <string> advanced-key;
     in-out property <string> advanced-value;
@@ -57,6 +64,7 @@ export global SettingsView {
     callback advanced-remove(int);
     callback proton-select(string);
     callback proton-browse();
+    callback clear-menu-overrides();
     callback proton-check();
     callback proton-install();
     callback source-save(string, string);
@@ -117,12 +125,13 @@ component SettingControl inherits Rectangle {
     background: transparent;
     if setting-data.kind == "bool": Toggle {
         x: parent.width - self.width; y: (parent.height - self.height) / 2;
+        enabled: setting-data.enabled;
         checked: setting-data.value == "1" || setting-data.value == "on";
         label: setting-data.label;
         toggled(value) => { SettingsView.edit-setting(setting-data.key, value ? "1" : "0"); }
     }
     if setting-data.kind == "choice": Select {
-        width: 220px; model: setting-data.options; current-value: setting-data.value;
+        width: 220px; model: setting-data.options; current-value: setting-data.value; enabled: setting-data.enabled;
         selected(value) => { SettingsView.edit-setting(setting-data.key, value); }
     }
     if setting-data.kind == "choice-custom": HorizontalLayout {
@@ -355,6 +364,19 @@ export component SettingsPage inherits Rectangle {
                 VerticalLayout {
                     // Cards keep their content's height; the page's spare room stays below them.
                     spacing: 16px; vertical-stretch: 0; alignment: start;
+                    // Settings the in-game menu (F1) saved for this profile win over the ones on these pages.
+                    if SettingsView.menu-overrides != "": Card {
+                        horizontal-stretch: 1; vertical-stretch: 0;
+                        HorizontalLayout {
+                            padding: Ink.row-padding-x; spacing: Ink.rhythm-5;
+                            VerticalLayout {
+                                alignment: center; spacing: Ink.rhythm-1;
+                                Text { text: Locale.t("The in-game menu overrides some settings"); color: Ink.warn-text; font-size: Ink.row-title-size; font-weight: 600; }
+                                Text { text: Locale.t("What you saved with F1 while playing wins over this page for this profile:") + " " + SettingsView.menu-overrides; color: Ink.muted; font-size: Ink.help-size; wrap: word-wrap; }
+                            }
+                            VerticalLayout { alignment: center; Action { icon: "undo"; min-width: 220px; label: "Clear menu settings"; activate => { SettingsView.clear-menu-overrides(); } } }
+                        }
+                    }
                     if SettingsView.section == "Advanced": Body { text: Locale.t("Variables passed to run.sh as they are. GAME, PROTON, WINEPREFIX and VICTORY_DATA_DIR are set by the launcher."); height: 36px; vertical-stretch: 0; }
                     if SettingsView.section == "Advanced": Card {
                         horizontal-stretch: 1; vertical-stretch: 0;
@@ -387,10 +409,22 @@ export component SettingsPage inherits Rectangle {
                         horizontal-stretch: 1; vertical-stretch: 0;
                         VerticalLayout {
                             // Rows take their content's height (76 px minimum), so wrapped help never meets the divider.
-                            for row[index] in SettingsView.rows: CardRow {
+                            for row[index] in SettingsView.rows: VerticalLayout {
                                 vertical-stretch: 0;
-                                title: row.label; help: row.help; warn-note: row.note; divider: index < SettingsView.rows.length - 1;
-                                SettingControl { setting-data: row; index: index; }
+                                // A group's heading; the rows above end without a divider, the heading draws its own line.
+                                if row.heading != "": Rectangle {
+                                    height: index == 0 ? 40px : 48px;
+                                    if index > 0: Rectangle { y: 0px; height: 1px; background: Ink.line; }
+                                    Kicker { x: Ink.row-padding-x; y: parent.height - self.height - 6px; text: row.heading; color: Ink.accent; }
+                                }
+                                CardRow {
+                                    vertical-stretch: 0;
+                                    title: row.label; help: row.help; warn-note: row.note; info-note: row.info; details: row.details; dimmed: !row.enabled;
+                                    details-open: SettingsView.details-key == row.key;
+                                    details-toggled(open) => { SettingsView.details-key = open ? row.key : ""; }
+                                    divider: index < SettingsView.rows.length - 1 && SettingsView.rows[index + 1].heading == "";
+                                    SettingControl { setting-data: row; index: index; }
+                                }
                             }
                         }
                     }

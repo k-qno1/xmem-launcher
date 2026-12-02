@@ -96,7 +96,7 @@ fn update(window: &AppWindow, ctx: &AppContext) {
         })
         .unwrap_or_else(|| "2560x1440".into());
     let resolution = if resolution == "native" {
-        crate::i18n::t("Game default")
+        crate::i18n::t("Game's saved size")
     } else {
         resolution.replace('x', "×")
     };

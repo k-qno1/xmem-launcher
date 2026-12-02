@@ -21,8 +21,16 @@ pub const RESERVED: &[&str] = &["GAME", "PROTON", "WINEPREFIX", "VICTORY_DATA_DI
 pub enum Group {
     Game,
     Display,
+    /// FSR 4, native render resolution and what depends on them: shown together, as they exclude one another.
+    Upscaling,
     Graphics,
+    /// The game's own level-of-detail settings.
+    Detail,
     Performance,
+    /// How the game's memory is split between system RAM and the card.
+    Memory,
+    /// Logging and switches meant for comparing runs.
+    Diagnostics,
     Audio,
     Controller,
 }
@@ -64,6 +72,34 @@ pub struct Setting {
     /// A `setup.sh` step this needs (e.g. `fsr4`); the builder runs it when the setting is not the default.
     #[serde(default)]
     pub needs: Option<String>,
+    /// The longer explanation behind the row's ? button. Empty: no button.
+    #[serde(default)]
+    pub details: String,
+    /// More variables written with this one whenever it is not the default (native render resolution also picks the
+    /// game's own upscaler). The advanced editor refuses them, as they belong to this setting.
+    #[serde(default)]
+    pub also: BTreeMap<String, String>,
+    /// Settings that cannot work together with this one: turning this on turns them back to their default (off).
+    /// Listed on both sides.
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+    /// A setting that must be on for this one to do anything; the row is greyed out while it is off.
+    #[serde(default)]
+    pub requires: Option<String>,
+    /// Written to run.conf even at the default, where leaving it out means something else upstream
+    /// (`VICTORY_OUTPUT`: FSR 4 goes to 3840x2160 when it is unset).
+    #[serde(default)]
+    pub write_default: bool,
+}
+
+impl Setting {
+    /// Whether `value` turns this setting on: a bool's on value, else anything but empty, `0` or the off value.
+    pub fn is_on(&self, value: &str) -> bool {
+        match self.kind {
+            Kind::Bool => value == self.on.as_deref().unwrap_or("on"),
+            _ => !value.is_empty() && value != "0" && Some(value) != self.off.as_deref(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -80,6 +116,55 @@ impl Catalog {
     pub fn get(&self, key: &str) -> Option<&Setting> {
         self.setting.iter().find(|s| s.key == key)
     }
+
+    /// The setting that writes `key` alongside its own (`also`), if any.
+    pub fn owner_of(&self, key: &str) -> Option<&Setting> {
+        self.setting.iter().find(|s| s.also.contains_key(key))
+    }
+}
+
+impl SettingsValues {
+    /// `setting`'s value in this profile: the stored one, else the default.
+    pub fn value_of<'a>(&'a self, setting: &'a Setting) -> &'a str {
+        self.curated
+            .get(&setting.key)
+            .map_or(setting.default.as_str(), String::as_str)
+    }
+}
+
+/// The in-game menu's settings in `menu.conf`, as run.sh takes them: plain `NAME=value` lines (letters, digits and
+/// `._-` in the value), the last one of a name winning.
+pub fn menu_overrides(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(key, value)| {
+            !key.is_empty()
+                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+}
+
+/// After `key` is set: turns off the settings it conflicts with that are on, and says which (their keys).
+pub fn resolve_conflicts(catalog: &Catalog, values: &mut SettingsValues, key: &str) -> Vec<String> {
+    let Some(setting) = catalog.get(key) else {
+        return Vec::new();
+    };
+    if !setting.is_on(values.value_of(setting)) {
+        return Vec::new();
+    }
+    let mut turned_off = Vec::new();
+    for other in setting.conflicts.iter().filter_map(|k| catalog.get(k)) {
+        if other.is_on(values.value_of(other)) {
+            values.curated.remove(&other.key);
+            turned_off.push(other.key.clone());
+        }
+    }
+    turned_off
 }
 
 /// A profile's settings, as stored in profile.json.
@@ -131,7 +216,7 @@ pub fn validate(catalog: &Catalog, key: &str, value: &str, advanced: bool) -> Re
         if RESERVED.contains(&key) {
             return Err(Invalid::Reserved);
         }
-        if catalog.get(key).is_some() {
+        if catalog.get(key).is_some() || catalog.owner_of(key).is_some() {
             return Err(Invalid::BadValue(
                 "Use this setting in the curated controls.".into(),
             ));
@@ -221,22 +306,29 @@ pub fn render_run_conf(
         shell_quote(&keys.proton.to_string_lossy())
     ));
     for setting in &catalog.setting {
-        let Some(value) = values.curated.get(&setting.key) else {
-            continue;
-        };
-        if value == &setting.default || validate(catalog, &setting.key, value, false).is_err() {
+        let value = values.value_of(setting);
+        let changed = value != setting.default;
+        if !(changed || setting.write_default)
+            || validate(catalog, &setting.key, value, false).is_err()
+        {
             continue;
         }
         let value = if setting.kind == Kind::Resolution {
             normalise(value)
         } else {
-            value.clone()
+            value.to_owned()
         };
         output.push_str(&format!("{}={}\n", setting.key, shell_quote(&value)));
+        if changed {
+            for (key, value) in &setting.also {
+                output.push_str(&format!("{}={}\n", key, shell_quote(value)));
+            }
+        }
     }
     for (key, value) in &values.advanced {
         if RESERVED.contains(&key.as_str())
             || catalog.get(key).is_some()
+            || catalog.owner_of(key).is_some()
             || validate(catalog, key, value, true).is_err()
         {
             continue;
@@ -285,6 +377,11 @@ pub fn import_run_conf_report(catalog: &Catalog, text: &str) -> ImportReport {
                     value
                 };
                 report.values.curated.insert(key.to_owned(), value);
+            }
+        } else if let Some(owner) = catalog.owner_of(key) {
+            // Written by its setting (native render resolution's VICTORY_UPSCALER=6); any other value is dropped.
+            if owner.also.get(key) != Some(&value) {
+                report.dropped.push((key.to_owned(), value));
             }
         } else if validate(catalog, key, &value, true).is_ok() {
             report.values.advanced.retain(|(old_key, _)| old_key != key);
@@ -431,6 +528,11 @@ mod tests {
                 max: None,
                 custom: false,
                 needs: None,
+                details: String::new(),
+                also: BTreeMap::new(),
+                conflicts: Vec::new(),
+                requires: None,
+                write_default: false,
             }],
         };
         assert!(validate(&text_catalog, "TEXT_SETTING", "plain text", false).is_ok());
@@ -569,6 +671,131 @@ EXTRA_VALUE='spaces '\\'' $HOME \\ slash'\n"
         assert_eq!(again.values, imported.values);
         assert_eq!(again.launcher["GAME"], "/g");
         assert_eq!(again.launcher["PROTON"], "/p");
+    }
+
+    #[test]
+    fn conflicts_are_mutual_and_links_point_at_settings() {
+        let c = Catalog::builtin().unwrap();
+        for s in &c.setting {
+            for other in &s.conflicts {
+                let other = c
+                    .get(other)
+                    .unwrap_or_else(|| panic!("{}: no {other}", s.key));
+                assert!(
+                    other.conflicts.contains(&s.key),
+                    "{} and {} list each other",
+                    s.key,
+                    other.key
+                );
+                assert!(
+                    !other.is_on(&other.default),
+                    "{} is off by default",
+                    other.key
+                );
+            }
+            if let Some(required) = &s.requires {
+                assert!(c.get(required).is_some(), "{} requires {required}", s.key);
+            }
+            for key in s.also.keys() {
+                assert!(c.get(key).is_none(), "{key} is written by {} only", s.key);
+            }
+        }
+    }
+
+    #[test]
+    fn native_render_resolution_writes_both_variables_and_owns_the_upscaler() {
+        let c = Catalog::builtin().unwrap();
+        let keys = LauncherKeys {
+            game: Path::new("/g"),
+            proton: Path::new("/p"),
+        };
+        let mut values = SettingsValues::default();
+        let plain = render_run_conf(&c, &keys, &values);
+        assert!(
+            plain.contains("VICTORY_OUTPUT='2560x1440'\n"),
+            "written even at the default: {plain}"
+        );
+        assert!(!plain.contains("VICTORY_UPSCALER"));
+        values
+            .curated
+            .insert("VICTORY_RENDER_SCALE".into(), "1.0".into());
+        let native = render_run_conf(&c, &keys, &values);
+        assert!(
+            native.contains("VICTORY_RENDER_SCALE='1.0'\nVICTORY_UPSCALER='6'\n"),
+            "{native}"
+        );
+        // Read back, the upscaler belongs to the setting: not an advanced line, not dropped.
+        let again = import_run_conf_report(&c, &native);
+        assert_eq!(again.values, values);
+        assert!(again.dropped.is_empty());
+        let other = import_run_conf_report(&c, "VICTORY_UPSCALER=7\n");
+        assert!(other.values.advanced.is_empty());
+        assert_eq!(other.dropped, [("VICTORY_UPSCALER".into(), "7".into())]);
+        assert!(validate(&c, "VICTORY_UPSCALER", "6", true).is_err());
+    }
+
+    #[test]
+    fn turning_one_upscaler_on_turns_the_others_off() {
+        let c = Catalog::builtin().unwrap();
+        let mut values = SettingsValues::default();
+        values
+            .curated
+            .insert("VICTORY_FSR_4K".into(), "quality".into());
+        values
+            .curated
+            .insert("VICTORY_FIDELITYFX_FRAMEGEN".into(), "1".into());
+        assert!(resolve_conflicts(&c, &mut values, "VICTORY_FSR_4K").is_empty());
+        values
+            .curated
+            .insert("VICTORY_RENDER_SCALE".into(), "1.0".into());
+        assert_eq!(
+            resolve_conflicts(&c, &mut values, "VICTORY_RENDER_SCALE"),
+            ["VICTORY_FSR_4K"]
+        );
+        assert!(!values.curated.contains_key("VICTORY_FSR_4K"));
+        // Frame generation keeps its value; it only does nothing until FSR 4 is back.
+        assert_eq!(values.curated["VICTORY_FIDELITYFX_FRAMEGEN"], "1");
+        // Turning a setting off turns nothing else off.
+        values.curated.remove("VICTORY_RENDER_SCALE");
+        values.curated.insert("VICTORY_FSR_HOST".into(), "0".into());
+        assert!(resolve_conflicts(&c, &mut values, "VICTORY_FSR_HOST").is_empty());
+    }
+
+    #[test]
+    fn menu_overrides_are_read_as_run_sh_takes_them() {
+        let menu = menu_overrides(
+            "VICTORY_OUTPUT=1920x1080\n# a comment\nMUTE=1\nBAD-NAME=1\nSPACES=a b\nEMPTY=\nMUTE=0\n",
+        );
+        assert_eq!(
+            menu.into_iter().collect::<Vec<_>>(),
+            [
+                ("MUTE".to_owned(), "0".to_owned()),
+                ("VICTORY_OUTPUT".to_owned(), "1920x1080".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn catalog_text_is_translated() {
+        let c = Catalog::builtin().unwrap();
+        for language in ["es", "pt-BR"] {
+            let missing: Vec<&str> = c
+                .setting
+                .iter()
+                .flat_map(|s| {
+                    [s.label.as_str(), s.help.as_str(), s.details.as_str()]
+                        .into_iter()
+                        .chain(s.choice_labels.iter().map(String::as_str))
+                })
+                .filter(|text| !text.is_empty() && crate::i18n::lookup(language, text) == *text)
+                // Names that read the same in every language.
+                .filter(|text| {
+                    !text.starts_with(|c: char| c.is_ascii_digit())
+                        && !matches!(*text, "Series X" | "Series S" | "FSR 4" | "Ray tracing")
+                })
+                .collect();
+            assert!(missing.is_empty(), "{language} is missing: {missing:#?}");
+        }
     }
 
     #[test]

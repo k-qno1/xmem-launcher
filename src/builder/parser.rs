@@ -26,6 +26,28 @@ pub enum Parsed {
     SetupError(String),
 }
 
+/// setup.sh's `install first:` list: commands (`clang-cl widl`), or pkg-config modules with a version
+/// (`libdrm >= 2.4.133 xcb wayland-protocols >= 1.49`), where an operator binds the words on either side.
+fn requirements(list: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut words = list.split_whitespace();
+    while let Some(word) = words.next() {
+        if matches!(word, ">=" | "<=" | "=" | ">" | "<")
+            && let Some(last) = out.last_mut()
+        {
+            last.push(' ');
+            last.push_str(word);
+            if let Some(version) = words.next() {
+                last.push(' ');
+                last.push_str(version);
+            }
+        } else {
+            out.push(word.to_owned());
+        }
+    }
+    out
+}
+
 pub fn classify(line: &str) -> Option<Parsed> {
     let clean = strip_ansi(line);
     let line = clean.trim();
@@ -48,7 +70,7 @@ pub fn classify(line: &str) -> Option<Parsed> {
         return Some(Parsed::StepStarted(Step::Prefix));
     }
     if let Some(tools) = line.strip_prefix("install first: ") {
-        let tools: Vec<_> = tools.split_whitespace().map(str::to_owned).collect();
+        let tools = requirements(tools);
         return (!tools.is_empty()).then_some(Parsed::MissingTools(tools));
     }
     if let Some(rest) = line.strip_prefix("no game: ") {
@@ -86,6 +108,14 @@ pub fn classify(line: &str) -> Option<Parsed> {
         && rest
             .split_once(" s (")
             .is_some_and(|(secs, _)| secs.parse::<u64>().is_ok())
+    {
+        return Some(Parsed::StepStarted(Step::Play));
+    }
+    // The title mapped and about to start (`mapped at      0x… (preferred 0x…)`): after warm's summary, or the
+    // first sign the game is opening when pipeline preparation is off (VICTORY_WARM=0).
+    if line
+        .strip_prefix("mapped at ")
+        .is_some_and(|rest| rest.trim_start().starts_with("0x"))
     {
         return Some(Parsed::StepStarted(Step::Play));
     }
@@ -188,6 +218,12 @@ mod tests {
             Some(Parsed::StepStarted(Step::Play))
         );
         assert_eq!(classify("a shader made in 3 s (odd)"), None);
+        assert_eq!(
+            classify("mapped at      0x140000000 (preferred 0x140000000)"),
+            Some(Parsed::StepStarted(Step::Play)),
+            "with VICTORY_WARM=0 there is no summary: the title mapping says the game is opening"
+        );
+        assert_eq!(classify("mapped at the end"), None);
     }
 
     #[test]
@@ -243,6 +279,14 @@ mod tests {
         assert_eq!(
             classify("install first: clang-cl widl"),
             Some(Parsed::MissingTools(vec!["clang-cl".into(), "widl".into()]))
+        );
+        assert_eq!(
+            classify("install first: libdrm >= 2.4.133 xcb wayland-protocols >= 1.49"),
+            Some(Parsed::MissingTools(vec![
+                "libdrm >= 2.4.133".into(),
+                "xcb".into(),
+                "wayland-protocols >= 1.49".into(),
+            ]))
         );
         assert_eq!(
             classify("[12/60] compiling"),

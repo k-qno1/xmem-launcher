@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
-use super::{ScriptCall, Step, parser, toolchain::arch_packages};
+use super::{
+    ScriptCall, Step, parser,
+    toolchain::{detected_package_manager, install_plan},
+};
 use crate::events::{Event, EventSink, Outcome};
 use crate::jobs::{CancelToken, JobId};
 
@@ -333,29 +336,46 @@ fn problem_of(parsed: Option<&parser::Parsed>, code: Option<i32>) -> crate::even
 }
 
 pub(super) fn missing_tools_problem(tools: &[String]) -> crate::events::Problem {
+    let plan = detected_package_manager().and_then(|manager| install_plan(tools, manager));
     crate::events::Problem::MissingTools {
         tools: tools.to_vec(),
-        packages: arch_packages(tools)
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+        manager: plan.as_ref().map(|plan| plan.manager.name()),
+        packages: plan.map(|plan| plan.packages).unwrap_or_default(),
+    }
+}
+
+/// "Missing build tools: …" with the command that installs them here, when the launcher knows the system's
+/// package manager (`plan`); otherwise it points at the distribution's own.
+fn missing_tools_text(tools: &[String], plan: Option<super::toolchain::InstallPlan>) -> String {
+    let names: Vec<String> = tools
+        .iter()
+        .map(|t| super::toolchain::display_name(t))
+        .collect();
+    match plan {
+        Some(plan) if plan.packages.is_empty() => format!(
+            "Missing build tools: {}. {}",
+            names.join(", "),
+            plan.note.unwrap_or_default()
+        ),
+        Some(plan) => format!(
+            "Missing build tools: {}. Install them with: sudo {}{}",
+            names.join(", "),
+            plan.command(),
+            plan.note.map(|n| format!(" {n}")).unwrap_or_default()
+        ),
+        None => format!(
+            "Missing build tools: {}. Install them with your distribution's package manager.",
+            names.join(", ")
+        ),
     }
 }
 
 fn failure_message(parsed: Option<&parser::Parsed>, program: &Path, code: Option<i32>) -> String {
     match parsed {
-        Some(parser::Parsed::MissingTools(tools)) => {
-            let packages = arch_packages(tools);
-            let package_text = if packages.is_empty() {
-                "unknown packages".to_owned()
-            } else {
-                packages.join(" ")
-            };
-            format!(
-                "Missing build tools: {}. Install them with: yay -S {package_text}",
-                tools.join(", ")
-            )
-        }
+        Some(parser::Parsed::MissingTools(tools)) => missing_tools_text(
+            tools,
+            detected_package_manager().and_then(|manager| install_plan(tools, manager)),
+        ),
         Some(parser::Parsed::NoGame) => {
             "No game dump is configured. Set GAME in run.conf to the game dump folder.".to_owned()
         }
@@ -479,7 +499,7 @@ mod tests {
         for (fixture_name, expected) in [
             (
                 "setup-missing-tools.txt",
-                "Missing build tools: clang-cl, lld-link, widl. Install them with: yay -S clang lld wine",
+                "Missing build tools: clang-cl, lld-link, widl. Install them with",
             ),
             (
                 "run-no-game.txt",
@@ -514,7 +534,7 @@ mod tests {
             )
             .unwrap();
             assert!(
-                matches!(&outcome, Outcome::Failed { message, tail } if message == expected && !tail.is_empty()),
+                matches!(&outcome, Outcome::Failed { message, tail } if message.starts_with(expected) && !tail.is_empty()),
                 "{outcome:?}"
             );
         }
@@ -548,6 +568,20 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|e| matches!(e, Event::Line { text, .. } if text == "game over"))
+        );
+    }
+
+    #[test]
+    fn missing_tools_say_how_to_install_them() {
+        use super::super::toolchain::{PackageManager, install_plan};
+        let tools = vec!["clang-cl".to_owned(), "pkg-config:xcb-randr".to_owned()];
+        assert_eq!(
+            missing_tools_text(&tools, install_plan(&tools, PackageManager::Dnf)),
+            "Missing build tools: clang-cl, xcb-randr (library for building Mesa). Install them with: sudo dnf install -y clang libxcb-devel"
+        );
+        assert_eq!(
+            missing_tools_text(&tools, None),
+            "Missing build tools: clang-cl, xcb-randr (library for building Mesa). Install them with your distribution's package manager."
         );
     }
 

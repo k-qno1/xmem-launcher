@@ -131,20 +131,6 @@ impl Report {
                     self.write("progress", fields);
                 }
             }
-            Event::Fix {
-                id, applied, why, ..
-            } => {
-                let step = self.0.lock().unwrap().step.map(|(s, _)| step_name(s));
-                let mut fields = vec![
-                    ("id", json!(id)),
-                    ("applied", json!(applied)),
-                    ("why", json!(why)),
-                ];
-                if let Some(step) = step {
-                    fields.insert(0, ("step", json!(step)));
-                }
-                self.write("fix", fields);
-            }
             Event::Problem { problem, .. } => {
                 let step = self.0.lock().unwrap().step.map(|(s, _)| step_name(s));
                 let mut fields = problem_fields(problem);
@@ -213,11 +199,21 @@ impl Report {
 
 fn problem_fields(problem: &Problem) -> Vec<(&'static str, Value)> {
     match problem {
-        Problem::MissingTools { tools, packages } => vec![
-            ("kind", json!("missing-tools")),
-            ("tools", json!(tools)),
-            ("packages", json!({ "arch": packages })),
-        ],
+        Problem::MissingTools {
+            tools,
+            manager,
+            packages,
+        } => {
+            let mut by_manager = serde_json::Map::new();
+            if let Some(manager) = manager {
+                by_manager.insert((*manager).to_owned(), json!(packages));
+            }
+            vec![
+                ("kind", json!("missing-tools")),
+                ("tools", json!(tools)),
+                ("packages", Value::Object(by_manager)),
+            ]
+        }
         Problem::NoGame => vec![("kind", json!("no-game"))],
         Problem::NotBuilt => vec![("kind", json!("not-built"))],
         Problem::LowMemory { available_mib } => vec![
@@ -226,11 +222,6 @@ fn problem_fields(problem: &Problem) -> Vec<(&'static str, Value)> {
         ],
         Problem::Setup { text } => vec![("kind", json!("setup")), ("text", json!(text))],
         Problem::Exit { code } => vec![("kind", json!("exit")), ("code", json!(code))],
-        Problem::Fix { id, text } => vec![
-            ("kind", json!("fix")),
-            ("id", json!(id)),
-            ("text", json!(text)),
-        ],
     }
 }
 
@@ -299,6 +290,7 @@ mod tests {
             job,
             problem: Problem::MissingTools {
                 tools: vec!["glslangValidator".into()],
+                manager: Some("pacman"),
                 packages: vec!["glslang".into()],
             },
         });
@@ -348,7 +340,7 @@ mod tests {
         assert_eq!(events[0]["steps"][2], "mesa");
         assert_eq!(events[0]["upstream"], "37bb30f");
         assert_eq!(events[4]["step"], "mesa");
-        assert_eq!(events[6]["packages"]["arch"][0], "glslang");
+        assert_eq!(events[6]["packages"]["pacman"][0], "glslang");
         assert_eq!(events[8]["message"], "Missing build tools");
         // Fields keep their order on the line: version and kind first.
         let first = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();

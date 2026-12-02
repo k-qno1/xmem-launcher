@@ -1,14 +1,22 @@
-# The curated settings (Settings → Game / Graphics / Performance / Audio / Controller).
+# The curated settings (Settings → Game / Display and graphics / Performance / Audio and controller).
 #
-# Only switches upstream main documents (README) or reads (run.sh, the emulator's code, patches/mesa.patch).
-# Anything else goes in the advanced editor. Each entry:
+# Only switches upstream main documents (README, run.conf.default) or reads (run.sh, the emulator's code,
+# patches/mesa.patch). Anything else goes in the advanced editor. Each entry:
 #   key      the environment variable written to run.conf
-#   group    game | display | graphics | performance | audio | controller
+#   group    game | display | upscaling | graphics | detail | performance | memory | diagnostics | audio | controller
+#            (a page shows its groups in that order, each under its own heading)
 #   kind     bool | choice | int | resolution | text
 #   default  what upstream does when the variable is unset (the launcher writes nothing for the default)
 #   label, help   English source text; translations key on it (assets/lang/*.json)
+#   details  optional: the longer explanation behind the row's ? button
+#   also     optional: more variables written with this one when it is not the default
+#   conflicts  optional: settings turned off when this one is turned on (listed on both sides)
+#   requires   optional: a setting that must be on for this one to do anything (the row is greyed out otherwise)
+#   write_default  optional: write the value even at the default (leaving it out means something else upstream)
 #   source   where upstream reads or documents it
 # bool: on/off are the values written. choice: choices = values, choice_labels = their names (same order).
+
+# --- Game ---
 
 [[setting]]
 key = "CONSOLE"
@@ -22,15 +30,42 @@ help = "Which console the title believes it runs on."
 source = "run.sh"
 
 [[setting]]
+key = "VICTORY_SKIP_BINK"
+group = "game"
+kind = "choice"
+choices = ["0", "1", "all"]
+choice_labels = ["Don't skip", "Logos and intro", "Logos, intro and menus"]
+default = "0"
+label = "Skip movies"
+help = "Logos and intro skips the movies that play once. Logos, intro and menus also skips the moving menu backgrounds, which then stay dark."
+source = "README; crates/victory-hle/src/modules/bink.rs"
+
+[[setting]]
+key = "VICTORY_MENU"
+group = "game"
+kind = "bool"
+on = "1"
+off = "0"
+default = "0"
+label = "In-game settings menu (F1)"
+help = "Press F1 while playing for a menu of these settings. What you save there wins over this page until you clear it here."
+details = "Up and Down pick a setting, Left and Right change it, Del clears it. The menu saves at once to this profile's menu.conf, which run.sh reads after the launcher's settings, and applies at the next start (its Save and restart row restarts the game for you). Settings it saved show a note on their row, and a notice at the top of each page offers to clear them."
+source = "README; run.sh; crates/victory-core/src/menu.rs"
+
+# --- Display ---
+
+[[setting]]
 key = "VICTORY_OUTPUT"
 group = "display"
 kind = "resolution"
 choices = ["1280x720", "1664x936", "1920x1080", "2560x1440", "3840x2160", "native"]
-choice_labels = ["1280 × 720 (720p)", "1664 × 936", "1920 × 1080 (1080p)", "2560 × 1440 (1440p)", "3840 × 2160 (4K)", "Game default"]
+choice_labels = ["1280 × 720 (720p)", "1664 × 936", "1920 × 1080 (1080p)", "2560 × 1440 (1440p)", "3840 × 2160 (4K)", "Game's saved size"]
 default = "2560x1440"
-label = "Render size"
-help = "The game's own display modes. Game default leaves the size to the game's saved settings (4K on a Series X). FSR 4 to 4K overrides this."
-source = "README; crates/victory-loader/src/resolution.rs"
+write_default = true
+label = "Output size"
+help = "The size of the frames the game makes. This is not your screen's resolution."
+details = "The game only knows these five sizes. It renders the 3D scene smaller, at 2/3 of this size (1707 × 960 for 1440p), and upscales it, unless Native render resolution is on or FSR 4 does the upscaling. Game's saved size is not your monitor's native resolution: it keeps the size in the game's own settings file, which is 3840 × 2160 on a Series X. With FSR 4, this is the size FSR 4 upscales to, and Game's saved size means 3840 × 2160."
+source = "README; run.conf.default; crates/victory-loader/src/resolution.rs; apps/victory/src/fsr_4k.rs"
 
 [[setting]]
 key = "VICTORY_FULLSCREEN"
@@ -53,7 +88,94 @@ custom = true
 default = ""
 label = "Full screen size"
 help = "The full-screen window's size, if not the screen's."
+details = "This sizes the window, not the game's frames: the frames keep the output size and are drawn into the window."
 source = "README; crates/victory-hle/src/modules/lifecycle.rs"
+
+[[setting]]
+key = "VICTORY_PILLARBOX"
+group = "display"
+kind = "bool"
+on = "1"
+off = "0"
+default = "0"
+label = "Black bars on wider screens"
+help = "In full screen on a screen that is not 16:9, centre the picture at its own shape with black bars around it."
+details = "Without it, what fills the rest of an ultrawide screen is up to the display stack; on some the picture sits in the top left corner. Uses a little more video memory."
+requires = "VICTORY_FULLSCREEN"
+source = "README; crates/victory-gpu/src/pillarbox.rs"
+
+[[setting]]
+key = "VICTORY_UI_PLANE"
+group = "display"
+kind = "bool"
+on = "3840x2160"
+off = ""
+default = ""
+label = "4K interface layer"
+help = "Draw the HUD and menus on their own 4K layer over the game, so they keep their layout below 4K."
+details = "The game lays out its interface for a 3840 × 2160 screen. At a smaller output size it comes out too large and overlaps itself (half again too large at 1440p). This draws it at 4K on a layer of its own, composed over the scene, as a Series S does. At 1920 × 1080 the emulator already does this unless told not to. It works with FSR 4, and keeps the HUD sharp with frame generation. Uses a little more video memory."
+source = "README; run.conf.default; crates/victory-loader/src/resolution.rs, resolution/ui_plane.rs"
+
+# --- Upscaling: FSR 4, native render resolution and FSR for the game's upscaler exclude one another ---
+
+[[setting]]
+key = "VICTORY_FSR_4K"
+group = "upscaling"
+kind = "choice"
+choices = ["0", "quality", "balanced", "performance"]
+choice_labels = ["Off", "Quality", "Balanced", "Performance"]
+default = "0"
+label = "FSR 4"
+help = "Upscale to the output size with AMD's FSR 4 instead of the game's own upscaler."
+details = "FSR 4 renders the scene smaller and upscales it to the output size: Quality from 2/3 of it, Balanced from 1/1.7, Performance from half. With Game's saved size as the output, it upscales to 3840 × 2160. It replaces the game's own upscaler, so it turns off Native render resolution and FSR 4 for the game's upscaler. Needs AMD's FSR 4 files, which the launcher downloads with the next build."
+needs = "fsr4"
+conflicts = ["VICTORY_RENDER_SCALE", "VICTORY_FSR_HOST"]
+source = "README; run.conf.default; apps/victory/src/fsr_4k.rs, run.rs"
+
+[[setting]]
+key = "VICTORY_RENDER_SCALE"
+group = "upscaling"
+kind = "bool"
+on = "1.0"
+off = ""
+default = ""
+also = { VICTORY_UPSCALER = "6" }
+label = "Native render resolution"
+help = "Render the scene at the full output size instead of 2/3 of it. Sharper, and much heavier on the card."
+details = "The game normally renders at 2/3 of the output size and upscales, with its own upscaler or, on a Series S, AMD FidelityFX. This renders at the output size itself, about 2.25 times the pixels, with the game's own upscaler (VICTORY_RENDER_SCALE=1.0 and VICTORY_UPSCALER=6). It is not the same as Game's saved size, which only picks the output size. FSR 4 replaces the game's upscaler, so turning this on turns FSR 4 off."
+conflicts = ["VICTORY_FSR_4K", "VICTORY_FSR_HOST"]
+source = "crates/victory-loader/src/resolution.rs (VICTORY_RENDER_SCALE, VICTORY_UPSCALER); apps/victory/src/run.rs"
+
+[[setting]]
+key = "VICTORY_FSR_HOST"
+group = "upscaling"
+kind = "bool"
+on = "1"
+off = "0"
+default = "0"
+label = "FSR 4 for the game's upscaler"
+help = "Where the game upscales with AMD FidelityFX, FSR 4 does it instead, at the game's own sizes."
+details = "On a Series S profile the game upscales 720p to 1080p with FidelityFX; this hands that work to FSR 4. Unlike FSR 4 above, it changes neither the output size nor the render size. It cannot work with FSR 4 above (which replaces the game's upscaler) or Native render resolution (which bypasses FidelityFX), so turning it on turns those off. Needs AMD's FSR 4 files."
+needs = "fsr4"
+conflicts = ["VICTORY_FSR_4K", "VICTORY_RENDER_SCALE"]
+source = "README; run.conf.default; apps/victory/src/run.rs"
+
+[[setting]]
+key = "VICTORY_FIDELITYFX_FRAMEGEN"
+group = "upscaling"
+kind = "bool"
+on = "1"
+off = "0"
+default = "0"
+label = "AMD frame generation"
+help = "AMD frame generation (FSR 3.1) on top of FSR 4: a generated frame between each pair of rendered ones."
+details = "Works only with FSR 4 on. A HUD drawn on the 4K interface layer stays sharp; otherwise it is interpolated with the scene."
+needs = "fsr4"
+requires = "VICTORY_FSR_4K"
+conflicts = ["LSFGVK_PROFILE", "LSFG_PROCESS"]
+source = "README; run.conf.default; apps/victory/src/run.rs; crates/victory-gpu/src/framegen.rs"
+
+# --- Graphics ---
 
 [[setting]]
 key = "VICTORY_BVH_BUILDER"
@@ -75,41 +197,102 @@ off = "0"
 default = "1"
 label = "Hardware ray tests"
 help = "Use the card's own node test for ray tracing. Off uses a slower path that works everywhere."
+requires = "VICTORY_BVH_BUILDER"
 source = "README; crates/victory-gpu/src/host.rs"
 
 [[setting]]
-key = "VICTORY_FSR_4K"
+key = "LSFGVK_PROFILE"
+group = "upscaling"
+kind = "text"
+default = ""
+label = "lsfg-vk profile"
+help = "Lossless Scaling frame generation through lsfg-vk 2.x: the name of a profile in its conf.toml. Empty: off."
+details = "lsfg-vk is installed separately, with Lossless Scaling's own files; the launcher does not download it. run.sh keeps it off unless a profile (or, for lsfg-vk 1.0, an entry) is named, and the emulator keeps it out of its pipeline workers. It is a second kind of frame generation, so it turns AMD's off."
+conflicts = ["VICTORY_FIDELITYFX_FRAMEGEN"]
+source = "README; run.sh; apps/victory/src/run.rs"
+
+[[setting]]
+key = "LSFG_PROCESS"
+group = "upscaling"
+kind = "text"
+default = ""
+label = "lsfg-vk 1.0 entry"
+help = "For lsfg-vk 1.0 instead: the name of the entry in its configuration. Empty: off."
+conflicts = ["VICTORY_FIDELITYFX_FRAMEGEN"]
+source = "README; run.sh"
+
+[[setting]]
+key = "VICTORY_PLACED_COPIED"
 group = "graphics"
-kind = "choice"
-choices = ["0", "quality", "balanced", "performance"]
-choice_labels = ["Off", "Quality", "Balanced", "Performance"]
-default = "0"
-label = "FSR 4 to 4K"
-help = "Upscale to 4K with FSR 4. Needs the FSR 4 files (the launcher runs setup.sh fsr4)."
-needs = "fsr4"
-source = "README; apps/victory/src/fsr_4k.rs"
-
-[[setting]]
-key = "VICTORY_SKIP_BINK"
-group = "game"
-kind = "choice"
-choices = ["0", "1", "all"]
-choice_labels = ["Don't skip", "Logos and intro", "Logos, intro and menus"]
-default = "0"
-label = "Skip movies"
-help = "Logos and intro skips the movies that play once. Logos, intro and menus also skips the moving menu backgrounds, which then stay dark."
-source = "README; crates/victory-hle/src/modules/bink.rs"
-
-[[setting]]
-key = "VICTORY_PAGES"
-group = "performance"
 kind = "bool"
 on = "1"
 off = "0"
-default = "1"
-label = "Move title memory"
-help = "Let title memory move between system RAM and the card. Off keeps it where it starts."
-source = "README; crates/victory-gpu/src/um.rs"
+default = "0"
+label = "Share GPU-written mip levels"
+help = "Mip levels the card copies into a texture also reach other textures placed over the same memory."
+details = "The game places some textures over the same memory. With this on, levels the card writes into one also reach the others, including ones made after the copy. It also turns on Keep GPU-written mip levels, unless that is set to Off. Off by default upstream."
+source = "README; run.conf.default; crates/victory-gpu/src/resource.rs, list.rs"
+
+[[setting]]
+key = "VICTORY_KEEP_GPU_WRITTEN"
+group = "graphics"
+kind = "choice"
+choices = ["", "1", "0"]
+choice_labels = ["Automatic", "On", "Off"]
+default = ""
+label = "Keep GPU-written mip levels"
+help = "When the game uploads a texture the card has since copied into, keep the levels the card wrote."
+details = "Without it, such an upload puts back what the game's memory held before the card's copy. Automatic follows Share GPU-written mip levels."
+source = "README; run.conf.default; crates/victory-gpu/src/texture.rs"
+
+# --- Level of detail (the game's own advancedGraphics settings, held at load) ---
+
+[[setting]]
+key = "VICTORY_LOD_SCALE"
+group = "detail"
+kind = "choice"
+choices = ["", "0.75", "0.5", "0.35", "0.25"]
+choice_labels = ["1.0 (1,000 m)", "0.75 (762 m)", "0.5 (525 m)", "0.35 (382 m)", "0.25 (287 m)"]
+default = ""
+label = "Detailed model distance"
+help = "How far away detailed models are drawn; 1.0 is the game's own. Lower means fewer draws and a faster frame, with more pop-in nearby."
+details = "This is the game's own lodScale setting, which the emulator sets at load and keeps there: detailed models reach lodScale × 950 + 50 metres. One tester reported about 4,070 to 2,670 world draws a frame at 0.35, with the two settings below at 2.5 and 0.5 (and other changes at the same time)."
+source = "README; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_SMALL_CULL"
+group = "detail"
+kind = "choice"
+choices = ["", "1.5", "2.5", "3.5"]
+choice_labels = ["The game's own (1.0)", "1.5", "2.5", "3.5"]
+default = ""
+label = "Small object culling"
+help = "Small objects disappear sooner the higher it is."
+source = "README; crates/victory-loader/src/detail.rs"
+
+[[setting]]
+key = "VICTORY_VEHICLE_LOD_BIAS"
+group = "detail"
+kind = "choice"
+choices = ["", "0.5", "1", "1.5"]
+choice_labels = ["The game's own (0)", "0.5", "1.0", "1.5"]
+default = ""
+label = "Simpler distant vehicles"
+help = "Vehicles switch to simpler models sooner the higher it is."
+source = "README; crates/victory-loader/src/detail.rs"
+
+# --- Performance ---
+
+[[setting]]
+key = "VICTORY_PANEL"
+group = "performance"
+kind = "choice"
+choices = ["full", "compact", "fps", "off"]
+choice_labels = ["Everything", "Graph and summary", "Frame rate only", "Off"]
+default = "full"
+label = "Performance panel"
+help = "The in-game statistics overlay. While playing, F3 hides it and Shift+F3 steps through the modes."
+source = "README; run.conf.default; crates/victory-gpu/src/host/panel.rs"
 
 [[setting]]
 key = "VICTORY_FRAME_INTERVAL_MS"
@@ -123,19 +306,154 @@ help = "How often the frame clock ticks. The title's own keeps the game's pacing
 source = "crates/victory-loader/src/frame_rate.rs"
 
 [[setting]]
-key = "KEEP_FREE"
+key = "VICTORY_WARM"
 group = "performance"
+kind = "bool"
+on = "1"
+off = "0"
+default = "1"
+label = "Prepare pipelines before playing"
+help = "Build the game's pipelines before it opens. Off opens it at once and builds each pipeline the first time it is needed."
+details = "Preparing takes a while the first time and much less after, as the pipelines are kept on disk. Off, the game starts sooner but hitches whenever it needs a pipeline it has not made yet."
+source = "README; run.conf.default; apps/victory/src/run.rs"
+
+# --- Memory ---
+
+[[setting]]
+key = "KEEP_FREE"
+group = "memory"
 kind = "int"
 min = 0
 max = 65536
 default = "8192"
 label = "Memory kept free (MiB)"
 help = "System memory the game's limit leaves free for everything else."
-source = "run.sh"
+details = "run.sh gives the game the memory available when it starts, minus this. The game stutters with less than 12 GiB for itself."
+source = "run.sh; run.conf.default"
+
+[[setting]]
+key = "VICTORY_PAGES"
+group = "memory"
+kind = "bool"
+on = "1"
+off = "0"
+default = "1"
+label = "Move title memory"
+help = "Let title memory move between system RAM and the card. Off keeps it where it starts."
+source = "README; crates/victory-gpu/src/um.rs"
+
+[[setting]]
+key = "VICTORY_PAGE_PASS_MS"
+group = "memory"
+kind = "choice"
+choices = ["200", "400", "800"]
+choice_labels = ["200 ms", "400 ms", "800 ms"]
+default = "400"
+label = "Paging interval"
+help = "How often a pass moves title memory between system RAM and the card."
+requires = "VICTORY_PAGES"
+source = "README; run.conf.default; crates/victory-gpu/src/um/residency.rs"
+
+[[setting]]
+key = "VICTORY_PAGE_MOVE_MB"
+group = "memory"
+kind = "choice"
+choices = ["16", "32", "64", "128"]
+choice_labels = ["16 MiB", "32 MiB", "64 MiB", "128 MiB"]
+default = "32"
+label = "Paging budget per pass"
+help = "The most memory one pass moves. More catches up sooner, but each pass takes longer to reach the card."
+requires = "VICTORY_PAGES"
+source = "README; run.conf.default; crates/victory-gpu/src/um/residency.rs"
+
+[[setting]]
+key = "VICTORY_PAGE_ADAPTIVE"
+group = "memory"
+kind = "bool"
+on = "1"
+off = "0"
+default = "0"
+label = "Adaptive paging budget"
+help = "Lower or raise the budget from how long moves take and how often frames are shown."
+requires = "VICTORY_PAGES"
+source = "README; run.conf.default; crates/victory-gpu/src/um/residency.rs"
+
+[[setting]]
+key = "VICTORY_PAGES_SEEN"
+group = "memory"
+kind = "bool"
+on = "1"
+off = "0"
+default = "0"
+label = "Also move memory only shown"
+help = "Also move to the card memory the game only pointed at, never read often."
+details = "Off by default: moving those pages filled video memory at about 8 MB/s."
+requires = "VICTORY_PAGES"
+source = "README; run.conf.default; crates/victory-gpu/src/um/residency.rs"
+
+[[setting]]
+key = "VICTORY_POOL_MOVE"
+group = "memory"
+kind = "bool"
+on = "1"
+off = "0"
+default = "0"
+label = "Empty texture blocks under pressure"
+help = "When video memory runs short, move textures in use out of blocks being emptied, so the blocks can be freed."
+source = "README; run.conf.default; crates/victory-gpu/src/resource.rs"
+
+[[setting]]
+key = "VICTORY_CARD_PULL"
+group = "memory"
+kind = "bool"
+on = "1"
+off = "0"
+default = "1"
+label = "Read card memory through copies"
+help = "When the CPU reads title memory that is on the card, copy it back first. Off reads it on the card itself, at about 100 MB/s."
+source = "README; run.conf.default; crates/victory-gpu/src/pull.rs"
+
+# --- Diagnostics ---
+
+[[setting]]
+key = "VICTORY_LOG"
+group = "diagnostics"
+kind = "choice"
+choices = ["info", "warn", "error", "off"]
+choice_labels = ["Everything", "Warnings and errors", "Errors only", "Nothing"]
+default = "info"
+label = "Game log detail"
+help = "How much the game writes to its log. Quieter is a little less work."
+details = "The launcher's progress does not depend on it. With less detail there is less to go on when you report a problem, so keep Everything when you send logs."
+source = "README; run.conf.default; crates/victory-core/src/logging.rs"
+
+[[setting]]
+key = "VICTORY_PRESENT_TIMING"
+group = "diagnostics"
+kind = "bool"
+on = "1"
+off = "0"
+default = "0"
+label = "Log frame timing"
+help = "Write how long frames take to be shown to the game log, for measuring stutter."
+details = "Logs the time spent in Present, the frames shown, generated frames and the display's timestamps where it gives them."
+source = "README; run.conf.default; crates/victory-gpu/src/framegen.rs"
+
+[[setting]]
+key = "VERBOSE"
+group = "diagnostics"
+kind = "bool"
+on = "1"
+off = "0"
+default = "0"
+label = "Wine and vkd3d-proton log lines"
+help = "Also write Wine's, vkd3d-proton's and DXVK's own lines to the game log. Off keeps them out."
+details = "run.sh turns these lines off unless asked. They can help when reporting a crash in Wine or the graphics layer, and make the log much longer."
+source = "README; run.sh"
 
 [[setting]]
 key = "RADV_LAZY_L2_WRITEBACK"
-group = "performance"
+group = "diagnostics"
 kind = "bool"
 on = "1"
 off = "0"
@@ -143,6 +461,8 @@ default = "1"
 label = "Lazy L2 write-back"
 help = "The patched RADV's lazy cache write-back. Turn off only to compare."
 source = "patches/mesa.patch"
+
+# --- Audio and controller ---
 
 [[setting]]
 key = "MUTE"

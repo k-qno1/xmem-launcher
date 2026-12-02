@@ -14,7 +14,9 @@ export global SetupView {
     in-out property <bool> proton-downloading;
     in-out property <int> download-progress: 0;
     in-out property <[string]> missing-tools;
-    in-out property <string> yay-line;
+    in-out property <string> install-command;
+    in-out property <bool> install-supported;
+    in-out property <string> install-note;
     in-out property <string> game-summary;
     in-out property <string> proton-summary;
     in-out property <string> source-summary;
@@ -37,6 +39,7 @@ export global SetupView {
     callback select-proton(int);
     callback download-proton();
     callback check-tools();
+    callback install-tools();
     callback back();
     callback continue();
     callback install-appimage();
@@ -145,7 +148,7 @@ export component SetupPage inherits Rectangle {
                             text: SetupView.step == 0 ? Locale.t("Install the launcher or keep it portable beside this AppImage.")
                                 : SetupView.step == 1 ? Locale.t("Choose the folder from your own console. The launcher reads it in place and never copies or uploads it.")
                                 : SetupView.step == 2 ? Locale.t("GE-Proton 11-15 or newer is recommended for the best compatibility.")
-                                : SetupView.step == 3 ? Locale.t("The first build needs these tools on your Arch-family system.")
+                                : SetupView.step == 3 ? Locale.t("The first build needs these tools on your system.")
                                 : Locale.t("Build the emulator and its graphics components from the selected upstream source.");
                             font-size: 15px;
                         }
@@ -292,14 +295,15 @@ export component SetupPage inherits Rectangle {
                                 if index + 1 < SetupView.missing-tools.length: Rectangle { height: 1px; background: Ink.line; }
                             }
                         } }
-                        Text { text: Locale.t("Install them with this command:"); color: Ink.muted; font-size: 14px; }
-                        Rectangle {
-                            height: 48px;
-                            background: Ink.well;
-                            border-color: Ink.line;
-                            border-width: 1px;
-                            border-radius: 6px;
-                            TextInput { x: 14px; width: parent.width - 28px; height: parent.height; text: SetupView.yay-line; read-only: true; color: Ink.text; font-size: 13px; font-family: "DejaVu Sans Mono"; vertical-alignment: center; selection-background-color: Ink.selected; }
+                        if SetupView.install-supported: VerticalLayout {
+                            spacing: 8px;
+                            Text { text: Locale.t("The package manager will ask for administrator approval."); color: Ink.muted; font-size: 14px; wrap: word-wrap; }
+                            Text { text: SetupView.install-command; color: Ink.muted; font-size: 12px; font-family: "DejaVu Sans Mono"; wrap: word-wrap; }
+                            Action { icon: "download"; label: Locale.t("Install dependencies"); kind: ActionKind.secondary; activate => { SetupView.install-tools(); } }
+                        }
+                        if SetupView.install-note != "": Text { text: SetupView.install-note; color: Ink.warn-text; font-size: 14px; wrap: word-wrap; }
+                        if !SetupView.install-supported && SetupView.install-note == "": VerticalLayout {
+                            Text { text: Locale.t("Automatic dependency installation is not supported on this distribution."); color: Ink.muted; font-size: 14px; wrap: word-wrap; }
                         }
                         Action { icon: "refresh"; label: Locale.t("Check again"); kind: ActionKind.secondary; activate => { SetupView.check-tools(); } }
                     }

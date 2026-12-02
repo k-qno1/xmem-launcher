@@ -46,12 +46,16 @@ fn proton_dir_in(paths: &Paths, profile: &Profile, home: &std::path::Path) -> Re
     }
 }
 
-/// Whether the build already has the FSR 4 files (`setup.sh fsr4` fetched them into deps/fsr4).
+/// Whether the build already has the FSR 4 files (`setup.sh fsr4` fetched them into deps/fsr4): the upscaler and,
+/// since upstream added it, frame generation's DLL (a build from before has only the first).
 pub fn fsr4_files_present(paths: &Paths) -> bool {
-    paths
-        .source()
-        .join("deps/fsr4/amd_fidelityfx_upscaler_dx12.dll")
-        .is_file()
+    let fsr4 = paths.source().join("deps/fsr4");
+    [
+        "amd_fidelityfx_upscaler_dx12.dll",
+        "amd_fidelityfx_framegeneration_dx12.dll",
+    ]
+    .iter()
+    .all(|dll| fsr4.join(dll).is_file())
 }
 
 /// Whether the profile's settings need `setup.sh fsr4` (a setting with `needs = "fsr4"` away from its default).
@@ -414,6 +418,9 @@ mod tests {
             std::fs::write(&p, "#!/bin/sh\n").unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        let pkg_config = bin.join("pkg-config");
+        std::fs::write(&pkg_config, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&pkg_config, std::fs::Permissions::from_mode(0o755)).unwrap();
         let toolchain = Box::new(HostToolchain {
             path: Some(bin.into_os_string()),
         });

@@ -9,7 +9,7 @@ One JSON object per line. Every object starts with:
 | Field | Meaning |
 |---|---|
 | `v` | Format version, `1`. A reader skips lines with a version it does not know. |
-| `t` | What the line is: `run`, `step`, `fix`, `progress`, `error`, `end`. |
+| `t` | What the line is: `run`, `step`, `progress`, `error`, `end`. |
 | `at` | Milliseconds since the run began. |
 
 Readers ignore fields they do not know; new fields can appear without a version change.
@@ -34,16 +34,6 @@ the launcher's (`shaders`, `play`). `upstream` is the commit built or played, wh
 `state` is `start`, then `done`, `failed` or `cancelled` with the step's `secs`. Besides the planned steps, a build
 reports `source` (fetch and checkout) and `prerequisites` (the launcher's check for build tools).
 
-## `fix`: a launcher fix for the step
-
-```json
-{"v":1,"t":"fix","at":12,"step":"mesa","id":"wayland-scanner","applied":true,"why":"the system's wayland-scanner 1.24.0 is older than 1.25.0; …"}
-```
-
-Before a setup.sh step, the launcher decides each of its fixes (`assets/fixes.json`): newer build tools for systems
-whose own are too old for upstream's pins. `applied` false means the system is new enough. An applied fix builds
-its tool once into the launcher's cache and gives it to the step through `PKG_CONFIG_PATH`.
-
 ## `progress`
 
 ```json
@@ -55,23 +45,22 @@ Ninja's `[n/m]` for Mesa and vkd3d-proton, the shader preparation's `n of total`
 ## `error`: why the job is failing
 
 ```json
-{"v":1,"t":"error","at":1403,"step":"vkd3d","kind":"missing-tools","tools":["glslangValidator"],"packages":{"arch":["glslang"]}}
+{"v":1,"t":"error","at":1403,"step":"vkd3d","kind":"missing-tools","tools":["glslangValidator"],"packages":{"pacman":["glslang"]}}
 ```
 
 | `kind` | Fields | When |
 |---|---|---|
-| `missing-tools` | `tools`, `packages` (by distribution: `arch`) | The build needs tools the system lacks |
+| `missing-tools` | `tools`, `packages` (by package manager: `pacman` or `dnf`; `{}` when the launcher does not know the system's) | The build needs tools the system lacks; a library shows as `pkg-config:<module>` |
 | `no-game` | | No game dump is set for the profile |
 | `not-built` | | Nothing is built yet |
 | `low-memory` | `available_mib` | Not enough free memory to play |
 | `setup` | `text` | setup.sh refused (changed dependency checkout, unexpected download) |
 | `exit` | `code` | The script stopped and said nothing the launcher recognises; `code` may be null |
-| `fix` | `id`, `text` | A launcher fix could not build its tool |
 
 ## `end`: last line
 
 ```json
-{"v":1,"t":"end","at":1403,"status":"failed","secs":1,"message":"Missing build tools: glslangValidator. Install them with: yay -S glslang"}
+{"v":1,"t":"end","at":1403,"status":"failed","secs":1,"message":"Missing build tools: glslangValidator. Install them with: sudo pacman -S --needed --noconfirm glslang"}
 ```
 
 `status` is `done`, `failed` or `cancelled`; `message` (failed only) is what the window shows. A Play the launcher

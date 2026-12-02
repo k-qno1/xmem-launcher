@@ -67,6 +67,55 @@ pub fn wrapped(what: &Wrapped, profile: Option<&str>, json: bool) -> Result<Outc
     }
 }
 
+/// `xmem-launcher prerequisites [--json]`: what the build needs that this system lacks (the same check Setup and
+/// Build make), and the command that installs it on a distribution the launcher knows. Exit 0 when nothing is
+/// missing, 1 otherwise. JSON: `{"missing":[…],"manager":"pacman"|"dnf"|null,"packages":[…],"command":"…"|null,
+/// "install":"…"|null,"then":"…"|null,"note":"…"|null}`: `install` runs as root, then `then` as the player (Fedora's rustup-init);
+/// `command` is both as one line.
+pub fn prerequisites(json: bool) -> u8 {
+    use crate::builder::toolchain::{
+        HostToolchain, Toolchain, detected_package_manager, display_name, install_plan,
+    };
+    let missing = HostToolchain::from_env().missing();
+    let plan = detected_package_manager().and_then(|manager| install_plan(&missing, manager));
+    // A plan can be only a note (a distribution's own Rust without rustup): then there is nothing to run.
+    let installable = plan.as_ref().filter(|plan| !plan.packages.is_empty());
+    let command = installable.map(|plan| plan.command());
+    let note = plan.as_ref().and_then(|plan| plan.note);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "missing": missing,
+                "manager": plan.as_ref().map(|p| p.manager.name()),
+                "packages": plan.as_ref().map(|p| p.packages.clone()).unwrap_or_default(),
+                "command": command,
+                "install": installable.map(|p| p.manager.command(&p.packages)),
+                "then": installable.and_then(|p| p.then.as_ref()).map(|t| t.join(" ")),
+                "note": note,
+            })
+        );
+    } else if missing.is_empty() {
+        println!("Everything the build needs is installed.");
+    } else {
+        println!("Missing:");
+        for item in &missing {
+            println!("  {}", display_name(item));
+        }
+        match &command {
+            Some(command) => println!("Install them with: sudo {command}"),
+            None if note.is_none() => {
+                println!("Install them with your distribution's package manager.")
+            }
+            None => {}
+        }
+        if let Some(note) = note {
+            println!("{note}");
+        }
+    }
+    u8::from(!missing.is_empty())
+}
+
 /// setup.sh's step names → steps; none → `None` (every step).
 fn setup_steps(names: &[String]) -> Result<Option<Vec<Step>>> {
     if names.is_empty() {

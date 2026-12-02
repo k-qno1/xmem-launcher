@@ -251,11 +251,34 @@ export component Card inherits Rectangle {
 }
 
 // Card row with a centred title/help group, optional warning and trailing child control.
+// 22 px round "?" that shows or hides a row's longer explanation.
+export component HelpButton inherits Pressable {
+    in property <bool> open;
+    in property <string> label;
+    width: 22px; height: 22px; feedback-radius: 11px;
+    accessible-role: button; accessible-label: Locale.t("More about") + " " + Locale.t(root.label); accessible-expanded: root.open;
+    Rectangle {
+        border-radius: 11px; border-width: 1.5px;
+        border-color: root.open || root.hovered ? Ink.accent : Ink.muted;
+        background: root.open ? Ink.accent : transparent;
+        Text { text: "?"; color: root.open ? Ink.on-accent : (root.hovered ? Ink.accent : Ink.muted); font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; accessible-role: AccessibleRole.none; }
+    }
+}
+
 export component CardRow inherits Rectangle {
     in property <string> title;
     in property <string> help;
     in property <string> warn-note;
+    // A neutral note under the help (what else turning this on changes).
+    in property <string> info-note;
+    // The longer explanation behind the ? button; empty: no button.
+    in property <string> details;
+    // Greyed out: the setting does nothing at the moment (warn-note says why).
+    in property <bool> dimmed: false;
     in property <bool> divider: true;
+    // Whether the details show; the page keeps it, so opening one row's details can close another's.
+    in property <bool> details-open: false;
+    callback details-toggled(bool);
     min-height: 76px;
     background: transparent;
     if root.divider: Rectangle { y: parent.height - 1px; height: 1px; background: Ink.line; }
@@ -265,9 +288,21 @@ export component CardRow inherits Rectangle {
             vertical-stretch: 0;
             alignment: center;
             spacing: Ink.rhythm-1;
-            Text { text: Locale.t(root.title); color: Ink.text; font-size: Ink.row-title-size; font-weight: 600; }
-            Text { text: Locale.t(root.help); color: Ink.muted; font-size: Ink.help-size; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px; alignment: start;
+                Text { text: Locale.t(root.title); color: root.dimmed ? Ink.disabled : Ink.text; font-size: Ink.row-title-size; font-weight: 600; vertical-alignment: center; }
+                if root.details != "": VerticalLayout { alignment: center; HelpButton { label: root.title; open: root.details-open; activate => { root.details-toggled(!root.details-open); } } }
+            }
+            Text { text: Locale.t(root.help); color: root.dimmed ? Ink.disabled : Ink.muted; font-size: Ink.help-size; wrap: word-wrap; }
+            if root.info-note != "": Text { text: Locale.t(root.info-note); color: Ink.link; font-size: Ink.help-size; wrap: word-wrap; }
             if root.warn-note != "": Text { text: Locale.t(root.warn-note); color: Ink.warn-text; font-size: Ink.help-size; wrap: word-wrap; }
+            if root.details-open: Rectangle {
+                background: Ink.well; border-radius: 6px; border-width: 1px; border-color: Ink.line;
+                VerticalLayout {
+                    padding: 12px;
+                    Text { text: Locale.t(root.details); color: Ink.text; font-size: Ink.help-size; wrap: word-wrap; }
+                }
+            }
         }
         Rectangle { horizontal-stretch: 1; }
         // The control sits on the row's centre line, like the title/help group.
@@ -285,7 +320,9 @@ export component Toggle inherits Pressable {
     accessible-role: AccessibleRole.checkbox; accessible-label: Locale.t(root.label); accessible-checked: checked;
     Rectangle {
         border-radius: 15px;
-        background: root.enabled ? (root.checked ? Ink.accent : Ink.line) : Ink.raised;
+        // Greyed out, the track stays visible (a well with an outline) so the control reads as there but unavailable.
+        background: root.enabled ? (root.checked ? Ink.accent : Ink.line) : Ink.well;
+        border-width: root.enabled ? 0px : 1px; border-color: Ink.line;
         animate background { duration: 160ms; }
         knob := Rectangle {
             x: root.checked ? 26px : 4px; y: 4px; width: 22px; height: 22px; border-radius: 11px;

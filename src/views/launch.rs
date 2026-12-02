@@ -6,7 +6,7 @@ use slint::ComponentHandle;
 
 use crate::app::AppContext;
 use crate::builder::Step;
-use crate::events::{Event, JobKind, Outcome};
+use crate::events::{Event, JobKind, Outcome, Problem};
 use crate::jobs::JobId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,12 @@ pub struct ProgressModel {
     pub progress: f32,
     /// Set when the build stopped at xwin's licence question: the licence's address, for Read and Accept.
     pub license_url: String,
+    pub missing_tools: Vec<String>,
+    /// How to install `missing_tools` here (worked out once, when the problem arrives); `None` when the launcher
+    /// does not know this system's package manager.
+    pub install_plan: Option<crate::builder::toolchain::InstallPlan>,
+    /// The package manager is running for `install_plan`.
+    pub installing: bool,
     /// The player has looked at the failure (Back to Home), so the header stops pointing at it.
     pub failure_seen: bool,
 }
@@ -68,6 +74,9 @@ impl ProgressModel {
                 self.error.clear();
                 self.output.clear();
                 self.license_url.clear();
+                self.missing_tools.clear();
+                self.install_plan = None;
+                self.installing = false;
                 self.failure_seen = false;
                 self.title = match kind {
                     ProgressKind::Build => "Building".into(),
@@ -194,6 +203,14 @@ impl ProgressModel {
                 if self.output.len() > 200 {
                     self.output.remove(0);
                 }
+            }
+            Event::Problem {
+                job,
+                problem: Problem::MissingTools { tools, .. },
+            } if self.job == Some(*job) => {
+                self.missing_tools = tools.clone();
+                self.install_plan = crate::builder::toolchain::detected_package_manager()
+                    .and_then(|manager| crate::builder::toolchain::install_plan(tools, manager));
             }
             Event::Finished { job, outcome } if self.job == Some(*job) => {
                 self.running = false;
@@ -334,6 +351,16 @@ fn render(window: &AppWindow, model: &ProgressModel) {
     ui.set_steps(slint::ModelRc::new(slint::VecModel::from(model.rows())));
     ui.set_output(model.output().into());
     ui.set_license_url(model.license_url.clone().into());
+    ui.set_install_tools_visible(model.install_plan.is_some());
+    ui.set_installing(model.installing);
+    ui.set_install_command(
+        model
+            .install_plan
+            .as_ref()
+            .map(|p| p.command())
+            .unwrap_or_default()
+            .into(),
+    );
     let shell = window.global::<Shell>();
     shell.set_job_label(model.header_label().into());
     shell.set_job_progress(model.progress);
@@ -432,8 +459,18 @@ fn closes_launcher(model: &ProgressModel, event: &Event, close_on_play: bool) ->
         && matches!(event, Event::Step { job, step: Step::Play } if model.job == Some(*job))
 }
 
+/// How often the progress page redraws while output streams in.
+const REPAINT: std::time::Duration = std::time::Duration::from_millis(100);
+
+thread_local! {
+    /// The progress page's model, for work that finishes on another thread and reports back on the UI thread.
+    static PAGE: std::cell::RefCell<Option<Rc<std::cell::RefCell<ProgressModel>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
     let model = Rc::new(std::cell::RefCell::new(ProgressModel::default()));
+    PAGE.with(|page| *page.borrow_mut() = Some(model.clone()));
     render(window, &model.borrow());
     let jobs = ctx.jobs.clone();
     window.global::<LaunchView>().on_stop(move || {
@@ -452,6 +489,76 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
             crate::views::home::start_build(&w, &accept_ctx);
         }
     });
+    {
+        let weak = window.as_weak();
+        let model = model.clone();
+        window.global::<LaunchView>().on_install_tools(move || {
+            let Some(plan) = model.borrow().install_plan.clone() else {
+                return;
+            };
+            if model.borrow().installing {
+                return;
+            }
+            let pkexec = std::env::var_os("PATH").is_some_and(|path| {
+                std::env::split_paths(&path).any(|dir| dir.join("pkexec").is_file())
+            });
+            if !pkexec {
+                model.borrow_mut().error = crate::i18n::t(
+                    "PolicyKit (pkexec) is required to request administrator approval.",
+                );
+                if let Some(w) = weak.upgrade() {
+                    render(&w, &model.borrow());
+                }
+                return;
+            }
+            {
+                let mut m = model.borrow_mut();
+                m.installing = true;
+                m.error = crate::i18n::t("Requesting administrator approval…");
+            }
+            if let Some(w) = weak.upgrade() {
+                render(&w, &model.borrow());
+            }
+            let weak_done = weak.clone();
+            std::thread::spawn(move || {
+                let result = plan.run();
+                let _ = slint::invoke_from_event_loop(move || {
+                    // Back on the UI thread: the progress page's model is kept there (`PAGE`).
+                    let Some(model_done) = PAGE.with(|page| page.borrow().clone()) else {
+                        return;
+                    };
+                    model_done.borrow_mut().installing = false;
+                    if let Some(w) = weak_done.upgrade() {
+                        let ui = w.global::<LaunchView>();
+                        use crate::builder::toolchain::Installed;
+                        let (message, installed) = match result {
+                            Installed::Done => (
+                                "Dependencies installed. Go back home and retry the build.",
+                                true,
+                            ),
+                            Installed::Refused => ("Administrator approval was cancelled.", false),
+                            Installed::Failed => (
+                                "The package manager could not install all dependencies.",
+                                false,
+                            ),
+                            Installed::NotStarted => {
+                                ("Could not start the privileged package manager.", false)
+                            }
+                        };
+                        {
+                            let mut m = model_done.borrow_mut();
+                            m.error = crate::i18n::t(message);
+                            if installed {
+                                m.install_plan = None;
+                            }
+                        }
+                        render(&w, &model_done.borrow());
+                        let _ = ui;
+                    }
+                });
+            });
+        });
+    }
     window.global::<LaunchView>().on_read_license(|url| {
         crate::desktop::open_url(&url);
     });
@@ -467,6 +574,7 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
     let weak = window.as_weak();
     let current = model.clone();
     let close_ctx = ctx.clone();
+    let repaint = Rc::new(slint::Timer::default());
     crate::ui_events::subscribe(move |event| {
         let relevant = match event {
             Event::Started { kind, .. } => {
@@ -475,6 +583,7 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
             Event::Step { .. }
             | Event::Progress { .. }
             | Event::Line { .. }
+            | Event::Problem { .. }
             | Event::Finished { .. } => true,
             _ => false,
         };
@@ -497,6 +606,21 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
                 let _ = slint::quit_event_loop();
                 return;
             }
+            // Output lines and progress come in bursts (thousands a second while shaders are prepared): they only
+            // mark the page stale, and a timer draws it at most every REPAINT. Everything else draws at once.
+            if matches!(event, Event::Line { .. } | Event::Progress { .. }) {
+                if !repaint.running() {
+                    let weak = weak.clone();
+                    let model = current.clone();
+                    repaint.start(slint::TimerMode::SingleShot, REPAINT, move || {
+                        if let Some(w) = weak.upgrade() {
+                            render(&w, &model.borrow());
+                        }
+                    });
+                }
+                return;
+            }
+            repaint.stop();
             render(&w, &current.borrow());
             if matching_finished && let Event::Finished { outcome, .. } = event {
                 match outcome {

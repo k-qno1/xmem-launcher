@@ -7,7 +7,7 @@ use launcher_ui::{AppWindow, Page, SetupView};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::app::AppContext;
-use crate::builder::toolchain::{HostToolchain, Toolchain, arch_packages};
+use crate::builder::toolchain::{HostToolchain, Toolchain, detected_package_manager, install_plan};
 use crate::desktop;
 use crate::events::{Event, JobKind, Outcome};
 use crate::flows;
@@ -74,13 +74,24 @@ struct Selection {
     selected: ProtonChoice,
 }
 
-fn yay_install_line(missing: &[String]) -> String {
-    let packages = arch_packages(missing);
-    if packages.is_empty() {
-        "yay -S --needed".into()
-    } else {
-        format!("yay -S --needed {}", packages.join(" "))
-    }
+/// Fills Setup's install row: the command, whether Install can run it, and what the player must do themselves.
+fn show_install(view: &SetupView, missing: &[String]) {
+    let plan = detected_package_manager().and_then(|manager| install_plan(missing, manager));
+    let installable = plan.as_ref().is_some_and(|p| !p.packages.is_empty());
+    view.set_install_command(
+        plan.as_ref()
+            .filter(|_| installable)
+            .map(|p| p.command())
+            .unwrap_or_default()
+            .into(),
+    );
+    view.set_install_supported(installable);
+    view.set_install_note(
+        plan.and_then(|p| p.note)
+            .map(crate::i18n::t)
+            .unwrap_or_default()
+            .into(),
+    );
 }
 
 fn map_import(
@@ -156,8 +167,12 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
     view.set_proton_details(string_model(initial_proton_details));
     view.set_proton_choice(selected_index);
     view.set_proton_usable(state.proton_usable);
-    view.set_missing_tools(string_model(missing_tools.iter().cloned()));
-    view.set_yay_line(yay_install_line(&missing_tools).into());
+    view.set_missing_tools(string_model(
+        missing_tools
+            .iter()
+            .map(|t| crate::builder::toolchain::display_name(t)),
+    ));
+    show_install(&view, &missing_tools);
     update_summary(&view, ctx, &selection.borrow());
     update_game_checks(&view, &mut state, None);
 
@@ -365,8 +380,12 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
             let missing = HostToolchain::from_env().missing();
             if let Some(window) = weak.upgrade() {
                 let view = window.global::<SetupView>();
-                view.set_missing_tools(string_model(missing.iter().cloned()));
-                view.set_yay_line(yay_install_line(&missing).into());
+                view.set_missing_tools(string_model(
+                    missing
+                        .iter()
+                        .map(|t| crate::builder::toolchain::display_name(t)),
+                ));
+                show_install(&view, &missing);
                 view.set_notice(if missing.is_empty() {
                     crate::i18n::t("All required build tools are available.").into()
                 } else {
@@ -375,6 +394,63 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
                 state.borrow_mut().missing_tools = missing;
             }
             let _ = &ctx;
+        });
+    }
+    {
+        let weak = weak.clone();
+        let state = state_cb.clone();
+        view.on_install_tools(move || {
+            let Some(manager) = detected_package_manager() else {
+                if let Some(window) = weak.upgrade() {
+                    window.global::<SetupView>().set_notice(crate::i18n::t("Automatic dependency installation is not supported on this distribution.").into());
+                }
+                return;
+            };
+            let Some(plan) = install_plan(&state.borrow().missing_tools, manager) else {
+                if let Some(window) = weak.upgrade() {
+                    window.global::<SetupView>().set_notice(crate::i18n::t("Some required tools have no package mapping for this distribution.").into());
+                }
+                return;
+            };
+            let pkexec_available = std::env::var_os("PATH").is_some_and(|path| {
+                std::env::split_paths(&path).any(|dir| dir.join("pkexec").is_file())
+            });
+            if !pkexec_available {
+                if let Some(window) = weak.upgrade() {
+                    window.global::<SetupView>().set_notice(crate::i18n::t("PolicyKit (pkexec) is required to request administrator approval.").into());
+                }
+                return;
+            }
+            if let Some(window) = weak.upgrade() {
+                window.global::<SetupView>().set_busy(true);
+                window.global::<SetupView>().set_notice(crate::i18n::t("Requesting administrator approval…").into());
+            }
+            let weak_done = weak.clone();
+            std::thread::spawn(move || {
+                let result = plan.run();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(window) = weak_done.upgrade() {
+                        let view = window.global::<SetupView>();
+                        view.set_busy(false);
+                        let missing = HostToolchain::from_env().missing();
+                        view.set_missing_tools(string_model(
+                    missing
+                        .iter()
+                        .map(|t| crate::builder::toolchain::display_name(t)),
+                ));
+                        show_install(&view, &missing);
+                        use crate::builder::toolchain::Installed;
+                        let message = match result {
+                            Installed::Done if missing.is_empty() => "Dependencies installed. Check the tools list again to continue.",
+                            Installed::Done => "Package manager finished. Check again to refresh the tools list.",
+                            Installed::Refused => "Administrator approval was cancelled.",
+                            Installed::Failed => "The package manager could not install all dependencies.",
+                            Installed::NotStarted => "Could not start the privileged package manager.",
+                        };
+                        view.set_notice(crate::i18n::t(message).into());
+                    }
+                });
+            });
         });
     }
     {
@@ -919,15 +995,6 @@ mod tests {
     }
 
     #[test]
-    fn yay_line_maps_and_deduplicates_arch_packages() {
-        let missing = ["clang-cl", "cargo", "rustup", "lld-link"].map(str::to_owned);
-        assert_eq!(
-            yay_install_line(&missing),
-            "yay -S --needed clang rustup lld"
-        );
-    }
-
-    #[test]
     fn import_mapping_applies_profile_settings_and_only_valid_launcher_paths() {
         let catalog = settings::Catalog::builtin().unwrap();
         let tmp = tempfile::tempdir().unwrap();
@@ -954,11 +1021,5 @@ mod tests {
                 path: tmp.path().join("valid")
             }
         );
-    }
-
-    #[test]
-    fn empty_and_unmapped_yay_commands_are_stable() {
-        assert_eq!(yay_install_line(&[]), "yay -S --needed");
-        assert_eq!(yay_install_line(&["unknown".into()]), "yay -S --needed");
     }
 }

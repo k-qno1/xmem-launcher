@@ -172,9 +172,14 @@ fn build(window: &AppWindow, paths: Paths, prefs: Prefs) -> Result<Rc<AppContext
     });
 
     let weak = window.as_weak();
+    let navigate_ctx = ctx.clone();
     window.global::<Shell>().on_navigate(move |page: Page| {
         if let Some(window) = weak.upgrade() {
             window.global::<Shell>().set_page(page);
+            // The in-game menu may have saved overrides since Settings was last shown.
+            if page == Page::Settings {
+                views::settings::refresh(&window, &navigate_ctx);
+            }
         }
     });
     match ctx.active_profile() {
@@ -279,9 +284,9 @@ pub fn screenshot(
             "controller" => {
                 anyhow::ensure!(page == Page::Home, "the controller demo is only for home")
             }
-            "shortcuts" | "shortcuts-built" => anyhow::ensure!(
+            "shortcuts" | "shortcuts-built" | "upscaling" | "menu" => anyhow::ensure!(
                 page == Page::Settings,
-                "the shortcuts demos are for settings"
+                "the shortcuts and upscaling demos are for settings"
             ),
             _ => anyhow::bail!("unknown screenshot demo {demo}"),
         }
@@ -362,6 +367,30 @@ pub fn screenshot(
             shortcuts.set_game_desktop(true);
         }
         shortcuts.set_visible(true);
+    }
+    if demo == Some("menu") {
+        // What the in-game menu might have saved for the active profile: the notice and the rows' notes.
+        let store = crate::profiles::ProfileStore { paths: &paths };
+        let profile = match &Prefs::load_or_default(&paths).active_profile {
+            Some(id) => store.load(id)?,
+            None => store.ensure_default()?,
+        };
+        let file = paths.profile(&profile.id).menu_conf();
+        std::fs::create_dir_all(file.parent().context("menu.conf has a folder")?)?;
+        std::fs::write(
+            file,
+            "VICTORY_OUTPUT=1920x1080\nVICTORY_FSR_4K=quality\nVICTORY_PANEL=fps\n",
+        )?;
+        let settings = window.global::<launcher_ui::SettingsView>();
+        settings.invoke_select_section("Display and graphics".into());
+    }
+    if demo == Some("upscaling") {
+        // FSR 4 on, then Native render resolution on: FSR 4 says it was turned off; Native's details are open.
+        let settings = window.global::<launcher_ui::SettingsView>();
+        settings.invoke_select_section("Display and graphics".into());
+        settings.invoke_edit_setting("VICTORY_FSR_4K".into(), "Quality".into());
+        settings.invoke_edit_setting("VICTORY_RENDER_SCALE".into(), "1".into());
+        settings.set_details_key("VICTORY_RENDER_SCALE".into());
     }
     if demo == Some("controller") {
         window

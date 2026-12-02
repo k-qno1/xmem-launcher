@@ -1,5 +1,5 @@
 // Build, shader and play progress.
-import { Ink, Locale, Action, ActionKind, Heading, Body, Mono, EmptyState, Icon, Card } from "widgets.slint";
+import { Ink, Locale, Action, ActionKind, Heading, Body, Mono, EmptyState, Icon, Card, Toggle } from "widgets.slint";
 import { Page, Shell } from "shell.slint";
 export struct ProgressStep { label: string, state: int, done: int, total: int, note: string }
 export global LaunchView {
@@ -8,13 +8,17 @@ export global LaunchView {
     in property <string> subline;
     in property <string> error;
     in property <string> output;
+    in-out property <bool> follow-output: true;
     in property <float> progress;
     in property <bool> running;
     in property <bool> failed;
     in property <[ProgressStep]> steps;
     in property <string> license-url;
+    in property <bool> install-tools-visible;
+    in property <bool> installing;
+    in property <string> install-command;
     callback stop(); callback back-home();
-    callback accept-license(); callback read-license(string);
+    callback accept-license(); callback read-license(string); callback install-tools();
 }
 component StepRow inherits Rectangle {
     in property <ProgressStep> data;
@@ -57,6 +61,18 @@ export component LaunchPage inherits Rectangle {
                 VerticalLayout { alignment: center; Action { icon: "check"; label: Locale.t("Accept and build again"); kind: ActionKind.primary; activate => { LaunchView.accept-license(); } } }
             }
         }
+        if LaunchView.failed && LaunchView.install-tools-visible: Card {
+            vertical-stretch: 0;
+            HorizontalLayout {
+                padding: 14px; spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1; alignment: center; spacing: 4px;
+                    Text { text: Locale.t("The package manager will ask for administrator approval."); color: Ink.text; font-size: 14px; wrap: word-wrap; }
+                    Mono { text: LaunchView.install-command; color: Ink.muted; overflow: elide; }
+                }
+                VerticalLayout { alignment: center; Action { icon: "download"; label: Locale.t("Install dependencies"); kind: ActionKind.primary; enabled: !LaunchView.installing; activate => { LaunchView.install-tools(); } } }
+            }
+        }
         if LaunchView.running || LaunchView.failed: Rectangle { height: 8px; border-radius: 4px; background: Ink.well; clip: true; Rectangle { x: 0px; width: parent.width * max(0.0, min(1.0, LaunchView.progress)); height: parent.height; background: LaunchView.failed ? Ink.warn : Ink.spectrum; border-radius: 4px; } }
         if LaunchView.running || LaunchView.failed: HorizontalLayout { spacing: 24px; vertical-stretch: 1; height: parent.height - 180px;
             Rectangle { width: 340px; vertical-stretch: 1; min-height: 0px; background: Ink.raised; border-color: Ink.line; border-width: 1px; border-radius: 10px;
@@ -64,9 +80,18 @@ export component LaunchPage inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; vertical-stretch: 1; min-width: 0px; min-height: 0px; background: Ink.well; border-color: Ink.line; border-width: 1px; border-radius: 10px;
                 VerticalLayout { spacing: 0px;
-                    HorizontalLayout { padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px; Text { text: Locale.t("Output"); color: Ink.text; font-size: 14px; font-weight: 600; } }
+                    HorizontalLayout { padding-left: 16px; padding-right: 16px; padding-top: 8px; padding-bottom: 8px;
+                        Text { text: Locale.t("Output"); color: Ink.text; font-size: 14px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: Locale.t("Follow latest output"); color: Ink.muted; font-size: 12px; vertical-alignment: center; }
+                        Toggle { label: "Follow latest output"; checked: LaunchView.follow-output; toggled(value) => { LaunchView.follow-output = value; if value { output-log.content-y = min(0px, output-log.height - output-log.content-height); } } }
+                    }
                     Rectangle { height: 1px; background: Ink.line; }
-                    Flickable { vertical-stretch: 1; min-height: 0px; content-height: output-text.height + 28px; output-text := Text { x: 16px; y: 14px; width: parent.width - 32px; text: LaunchView.output; color: Ink.muted; font-size: 13px; font-family: "DejaVu Sans Mono"; wrap: word-wrap; vertical-alignment: top; } }
+                    output-log := Flickable {
+                        vertical-stretch: 1; min-height: 0px; content-height: output-text.height + 28px;
+                        property <string> current-output: LaunchView.output;
+                        changed current-output => { if LaunchView.follow-output { self.content-y = min(0px, self.height - self.content-height); } }
+                        output-text := Text { x: 16px; y: 14px; width: parent.width - 32px; text: LaunchView.output; color: Ink.muted; font-size: 13px; font-family: "DejaVu Sans Mono"; wrap: word-wrap; vertical-alignment: top; }
+                    }
                 }
             }
         }

@@ -1,4 +1,5 @@
 //! Settings screens (ui/settings.slint). Curated and advanced profile settings are validated before saving.
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
@@ -15,35 +16,130 @@ use crate::source::Source;
 /// The last option of a setting that also takes a typed value (`custom` in the catalog); the UI matches this text.
 const CUSTOM: &str = "Custom…";
 
+/// A page's groups, in the order it shows them.
 fn page_groups(section: &str) -> &'static [Group] {
     match section {
         "Game" => &[Group::Game],
-        "Display and graphics" => &[Group::Display, Group::Graphics],
-        "Performance" => &[Group::Performance],
+        "Display and graphics" => &[
+            Group::Display,
+            Group::Upscaling,
+            Group::Graphics,
+            Group::Detail,
+        ],
+        "Performance" => &[Group::Performance, Group::Memory, Group::Diagnostics],
         "Audio and controller" => &[Group::Audio, Group::Controller],
         _ => &[],
     }
 }
 
-/// `fsr4_ready`: the FSR 4 files are already built in, or every build includes them.
+/// The heading over a group's rows, on pages with more than one group.
+fn group_heading(group: Group) -> String {
+    match group {
+        Group::Game => crate::i18n::t("Game"),
+        Group::Display => crate::i18n::t("Display"),
+        Group::Upscaling => crate::i18n::t("Upscaling and frame generation"),
+        Group::Graphics => crate::i18n::t("Graphics"),
+        Group::Detail => crate::i18n::t("Level of detail"),
+        Group::Performance => crate::i18n::t("Performance"),
+        Group::Memory => crate::i18n::t("Memory"),
+        Group::Diagnostics => crate::i18n::t("Diagnostics"),
+        Group::Audio => crate::i18n::t("Audio"),
+        Group::Controller => crate::i18n::t("Controller"),
+    }
+    .to_uppercase()
+}
+
+/// Settings the last edit turned off because they cannot be on with the one it turned on: their rows say so until
+/// the page changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct TurnedOff {
+    keys: Vec<String>,
+    /// The key of the setting turned on.
+    by: String,
+}
+
+thread_local! {
+    static TURNED_OFF: std::cell::RefCell<TurnedOff> = std::cell::RefCell::new(TurnedOff::default());
+}
+
+/// Setting labels, translated, as one list ("FSR 4, Frame generation").
+fn labels(catalog: &Catalog, keys: &[String]) -> String {
+    keys.iter()
+        .filter_map(|key| catalog.get(key))
+        .map(|s| crate::i18n::t(&s.label))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A value as its control shows it: On or Off, a choice's name, else the value itself. Translated.
+fn shown_value(setting: &settings::Setting, value: &str) -> String {
+    if setting.kind == Kind::Bool {
+        return crate::i18n::t(if setting.is_on(value) { "On" } else { "Off" });
+    }
+    setting
+        .choices
+        .iter()
+        .position(|choice| choice == value)
+        .and_then(|i| setting.choice_labels.get(i))
+        .map_or_else(|| value.to_owned(), |label| crate::i18n::t(label))
+}
+
+/// The in-game menu's overrides as one line: "Output size: 1920 × 1080, MUTE: 1".
+fn overrides_text(catalog: &Catalog, menu: &BTreeMap<String, String>) -> String {
+    menu.iter()
+        .map(|(key, value)| match catalog.get(key) {
+            Some(setting) => format!(
+                "{}: {}",
+                crate::i18n::t(&setting.label),
+                shown_value(setting, value)
+            ),
+            None => format!("{key}={value}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `fsr4_ready`: the FSR 4 files are already built in, or every build includes them. `menu`: what the in-game
+/// menu saved for this profile, which wins over these settings.
 fn model_rows(
     catalog: &Catalog,
     values: &SettingsValues,
     section: &str,
     fsr4_ready: bool,
+    turned_off: &TurnedOff,
+    menu: &BTreeMap<String, String>,
 ) -> Vec<SettingRow> {
     let advanced = section == "Advanced";
-    catalog
+    let groups = page_groups(section);
+    let mut shown: Vec<_> = catalog
         .setting
         .iter()
-        .filter(|s| page_groups(section).contains(&s.group))
+        .filter(|s| groups.contains(&s.group))
+        .collect();
+    shown.sort_by_key(|s| groups.iter().position(|g| *g == s.group));
+    let headed = shown
+        .first()
+        .is_some_and(|first| shown.iter().any(|s| s.group != first.group));
+    let mut previous = None;
+    shown
+        .into_iter()
         .map(|s| {
-            let raw_value = values
-                .curated
-                .get(&s.key)
-                .cloned()
-                .unwrap_or_else(|| s.default.clone());
+            let heading = if headed && previous != Some(s.group) {
+                group_heading(s.group)
+            } else {
+                String::new()
+            };
+            previous = Some(s.group);
+            let raw_value = values.value_of(s).to_owned();
             let changed = raw_value != s.default;
+            // A toggle reads 1 or 0 whatever the setting writes (native render resolution writes 1.0).
+            let raw_value = if s.kind == Kind::Bool {
+                if s.is_on(&raw_value) { "1" } else { "0" }.to_owned()
+            } else {
+                raw_value
+            };
+            let required = s.requires.as_deref().and_then(|key| catalog.get(key));
+            let enabled = required.is_none_or(|r| r.is_on(values.value_of(r)));
             let listed = s
                 .choices
                 .iter()
@@ -57,10 +153,36 @@ fn model_rows(
             } else {
                 listed.unwrap_or(raw_value)
             };
-            let note = if s.needs.is_some() && changed && !fsr4_ready {
-                "The FSR 4 files are downloaded on the next build."
+            let note = if let Some(value) = menu.get(&s.key) {
+                crate::i18n::tf(
+                    "The in-game menu set this to {value}, which wins over the value here.",
+                    &[("value", &shown_value(s, value))],
+                )
+            } else if turned_off.keys.contains(&s.key) {
+                crate::i18n::tf(
+                    "Turned off: it cannot be on with {setting}.",
+                    &[(
+                        "setting",
+                        &labels(catalog, std::slice::from_ref(&turned_off.by)),
+                    )],
+                )
+            } else if let Some(required) = required.filter(|_| !enabled) {
+                crate::i18n::tf(
+                    "Works only with {setting} on.",
+                    &[("setting", &crate::i18n::t(&required.label))],
+                )
+            } else if s.needs.is_some() && changed && !fsr4_ready {
+                crate::i18n::t("The FSR 4 files are downloaded on the next build.")
             } else {
-                ""
+                String::new()
+            };
+            let info = if s.conflicts.is_empty() {
+                String::new()
+            } else {
+                crate::i18n::tf(
+                    "Cannot be on together with it, so turning this on turns off: {settings}.",
+                    &[("settings", &labels(catalog, &s.conflicts))],
+                )
             };
             SettingRow {
                 key: s.key.clone().into(),
@@ -89,6 +211,10 @@ fn model_rows(
                 error: "".into(),
                 custom,
                 text: text.into(),
+                details: s.details.clone().into(),
+                heading: heading.into(),
+                enabled,
+                info: info.into(),
             }
         })
         .chain(if advanced {
@@ -106,6 +232,10 @@ fn model_rows(
                     error: "".into(),
                     custom: false,
                     text: "".into(),
+                    details: "".into(),
+                    heading: "".into(),
+                    enabled: true,
+                    info: "".into(),
                 })
                 .collect::<Vec<_>>()
                 .into_iter()
@@ -118,17 +248,41 @@ fn model_rows(
 fn rows(ctx: &AppContext, profile: &Profile, section: &str) -> Vec<SettingRow> {
     let fsr4_ready =
         ctx.prefs.borrow().include_fsr4 || crate::flows::fsr4_files_present(&ctx.paths);
-    model_rows(&ctx.catalog, &profile.settings, section, fsr4_ready)
+    TURNED_OFF.with_borrow(|turned_off| {
+        model_rows(
+            &ctx.catalog,
+            &profile.settings,
+            section,
+            fsr4_ready,
+            turned_off,
+            &menu_overrides(ctx, profile),
+        )
+    })
 }
 
+/// What the in-game menu saved for `profile` (none when it has no menu.conf).
+fn menu_overrides(ctx: &AppContext, profile: &Profile) -> BTreeMap<String, String> {
+    std::fs::read_to_string(ctx.paths.profile(&profile.id).menu_conf())
+        .map(|text| settings::menu_overrides(&text))
+        .unwrap_or_default()
+}
+
+/// Sets `key` from what its control sent (a choice's label, a toggle's 1 or 0) and turns off the settings that
+/// cannot be on with it. Returns their keys.
 fn apply_edit(
     catalog: &Catalog,
     values: &mut SettingsValues,
     key: &str,
     value: &str,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let setting = catalog.get(key).context("Unknown setting")?;
-    let value = if !setting.choices.is_empty() {
+    let value = if setting.kind == Kind::Bool {
+        match value {
+            "1" => setting.on.as_deref().unwrap_or("on"),
+            "0" => setting.off.as_deref().unwrap_or("off"),
+            other => other,
+        }
+    } else if !setting.choices.is_empty() {
         setting
             .choice_labels
             .iter()
@@ -153,7 +307,7 @@ fn apply_edit(
             },
         );
     }
-    Ok(())
+    Ok(settings::resolve_conflicts(catalog, values, key))
 }
 
 fn proton_row(install: &crate::proton::ProtonInstall) -> ProtonRow {
@@ -221,14 +375,24 @@ fn set_rows(window: &AppWindow, ctx: &AppContext) {
         view.set_profile_name(profile.name.clone().into());
         view.set_profile_kicker(profile.name.to_uppercase().into());
         let section = view.get_section();
+        view.set_menu_overrides(
+            overrides_text(&ctx.catalog, &menu_overrides(ctx, &profile)).into(),
+        );
         update_rows(&view, rows(ctx, &profile, section.as_ref()));
     }
 }
 
 fn save_curated(ctx: &AppContext, key: &str, value: &str) -> Result<()> {
     let mut profile = ctx.active_profile()?;
-    apply_edit(&ctx.catalog, &mut profile.settings, key, value)?;
-    ctx.profiles().save(&profile)
+    let keys = apply_edit(&ctx.catalog, &mut profile.settings, key, value)?;
+    ctx.profiles().save(&profile)?;
+    TURNED_OFF.with_borrow_mut(|turned_off| {
+        *turned_off = TurnedOff {
+            keys,
+            by: key.to_owned(),
+        }
+    });
+    Ok(())
 }
 
 fn refresh_steam(window: &AppWindow) {
@@ -237,13 +401,41 @@ fn refresh_steam(window: &AppWindow) {
         .set_steam_added(crate::steam::is_added().unwrap_or(false));
 }
 
+/// Shows the active profile's settings again (opening Settings: the in-game menu may have saved new overrides).
+pub fn refresh(window: &AppWindow, ctx: &AppContext) {
+    set_rows(window, ctx);
+}
+
 pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
     let view = window.global::<SettingsView>();
+    let clear_ctx = ctx.clone();
+    let weak = window.as_weak();
+    view.on_clear_menu_overrides(move || {
+        if let Some(window) = weak.upgrade()
+            && let Ok(profile) = clear_ctx.active_profile()
+        {
+            let file = clear_ctx.paths.profile(&profile.id).menu_conf();
+            let message = match std::fs::remove_file(&file) {
+                Ok(()) => crate::i18n::t(
+                    "The in-game menu's settings are cleared: the ones here apply again.",
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => crate::i18n::tf(
+                    "Could not clear the in-game menu's settings: {error}",
+                    &[("error", &error.to_string())],
+                ),
+            };
+            window.global::<SettingsView>().set_message(message.into());
+            set_rows(&window, &clear_ctx);
+        }
+    });
     let section_ctx = ctx.clone();
     let weak = window.as_weak();
     view.on_select_section(move |section| {
         if let Some(window) = weak.upgrade() {
             let v = window.global::<SettingsView>();
+            TURNED_OFF.with_borrow_mut(|turned_off| *turned_off = TurnedOff::default());
+            v.set_details_key("".into());
             v.set_section(section);
             set_rows(&window, &section_ctx);
         }
@@ -270,6 +462,7 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
             && let Ok(mut profile) = reset_ctx.active_profile()
         {
             let section = window.global::<SettingsView>().get_section();
+            TURNED_OFF.with_borrow_mut(|turned_off| *turned_off = TurnedOff::default());
             for setting in reset_ctx
                 .catalog
                 .setting
@@ -813,7 +1006,14 @@ mod tests {
     fn curated_rows_follow_groups_and_default_edits_are_omitted() {
         let catalog = Catalog::builtin().unwrap();
         let mut values = SettingsValues::default();
-        let game = model_rows(&catalog, &values, "Game", false);
+        let game = model_rows(
+            &catalog,
+            &values,
+            "Game",
+            false,
+            &TurnedOff::default(),
+            &BTreeMap::new(),
+        );
         assert!(
             game.iter()
                 .any(|row| row.key == "CONSOLE" && row.value == "Series X")
@@ -836,7 +1036,14 @@ mod tests {
         assert!(settings::validate(&catalog, "WINEPREFIX", "/tmp", true).is_err());
         settings::validate(&catalog, "CUSTOM", "ok", true).unwrap();
         values.advanced[0] = ("A".into(), "edited".into());
-        let rows = model_rows(&catalog, &values, "Advanced", false);
+        let rows = model_rows(
+            &catalog,
+            &values,
+            "Advanced",
+            false,
+            &TurnedOff::default(),
+            &BTreeMap::new(),
+        );
         assert_eq!(
             rows.iter()
                 .map(|row| row.key.to_string())
@@ -854,6 +1061,8 @@ mod tests {
             &SettingsValues::default(),
             "Display and graphics",
             false,
+            &TurnedOff::default(),
+            &BTreeMap::new(),
         );
         assert!(rows.iter().any(|row| row.key == "VICTORY_OUTPUT"));
         assert!(rows.iter().any(|row| row.key == "VICTORY_FULLSCREEN"));
@@ -866,18 +1075,25 @@ mod tests {
         let catalog = Catalog::builtin().unwrap();
         let mut values = SettingsValues::default();
         let row = |values: &SettingsValues| {
-            model_rows(&catalog, values, "Display and graphics", false)
-                .into_iter()
-                .find(|row| row.key == "VICTORY_OUTPUT")
-                .unwrap()
+            model_rows(
+                &catalog,
+                values,
+                "Display and graphics",
+                false,
+                &TurnedOff::default(),
+                &BTreeMap::new(),
+            )
+            .into_iter()
+            .find(|row| row.key == "VICTORY_OUTPUT")
+            .unwrap()
         };
         let shown = row(&values);
         assert_eq!(shown.kind, "choice");
         assert_eq!(shown.value, "2560 × 1440 (1440p)");
         assert_eq!(shown.options.row_count(), 6);
-        apply_edit(&catalog, &mut values, "VICTORY_OUTPUT", "Game default").unwrap();
+        apply_edit(&catalog, &mut values, "VICTORY_OUTPUT", "Game's saved size").unwrap();
         assert_eq!(values.curated["VICTORY_OUTPUT"], "native");
-        assert_eq!(row(&values).value, "Game default");
+        assert_eq!(row(&values).value, "Game's saved size");
         apply_edit(&catalog, &mut values, "VICTORY_OUTPUT", "3840 × 2160 (4K)").unwrap();
         assert_eq!(values.curated["VICTORY_OUTPUT"], "3840x2160");
         assert!(apply_edit(&catalog, &mut values, "VICTORY_OUTPUT", "1234x567").is_err());
@@ -889,10 +1105,17 @@ mod tests {
         let catalog = Catalog::builtin().unwrap();
         let mut values = SettingsValues::default();
         let row = |values: &SettingsValues| {
-            model_rows(&catalog, values, "Display and graphics", false)
-                .into_iter()
-                .find(|row| row.key == "VICTORY_FULLSCREEN_RES")
-                .unwrap()
+            model_rows(
+                &catalog,
+                values,
+                "Display and graphics",
+                false,
+                &TurnedOff::default(),
+                &BTreeMap::new(),
+            )
+            .into_iter()
+            .find(|row| row.key == "VICTORY_FULLSCREEN_RES")
+            .unwrap()
         };
         let shown = row(&values);
         assert_eq!(shown.kind, "choice-custom");
@@ -937,12 +1160,19 @@ mod tests {
     fn the_fsr4_note_shows_only_when_on_and_the_files_are_not_coming() {
         let catalog = Catalog::builtin().unwrap();
         let note = |values: &SettingsValues, ready: bool| {
-            model_rows(&catalog, values, "Display and graphics", ready)
-                .into_iter()
-                .find(|row| row.key == "VICTORY_FSR_4K")
-                .unwrap()
-                .note
-                .to_string()
+            model_rows(
+                &catalog,
+                values,
+                "Display and graphics",
+                ready,
+                &TurnedOff::default(),
+                &BTreeMap::new(),
+            )
+            .into_iter()
+            .find(|row| row.key == "VICTORY_FSR_4K")
+            .unwrap()
+            .note
+            .to_string()
         };
         let off = SettingsValues::default();
         assert_eq!(note(&off, false), "");
@@ -1024,5 +1254,96 @@ mod tests {
         assert_eq!(rows.len(), detected.len());
         assert!(rows.iter().all(|row| !row.label.trim().is_empty()));
         assert_eq!(rows[2].label, "Proton-GE Latest");
+    }
+
+    #[test]
+    fn rows_say_what_the_in_game_menu_overrides() {
+        let catalog = Catalog::builtin().unwrap();
+        let menu = BTreeMap::from([
+            ("VICTORY_OUTPUT".to_owned(), "1920x1080".to_owned()),
+            ("MUTE".to_owned(), "1".to_owned()),
+            ("SOMETHING_ELSE".to_owned(), "2".to_owned()),
+        ]);
+        let rows = model_rows(
+            &catalog,
+            &SettingsValues::default(),
+            "Display and graphics",
+            false,
+            &TurnedOff::default(),
+            &menu,
+        );
+        let output = rows.iter().find(|r| r.key == "VICTORY_OUTPUT").unwrap();
+        assert!(
+            output.note.contains("1920 × 1080 (1080p)"),
+            "{}",
+            output.note
+        );
+        assert!(
+            rows.iter()
+                .filter(|r| r.key != "VICTORY_OUTPUT")
+                .all(|r| !r.note.contains("in-game menu"))
+        );
+        assert_eq!(
+            overrides_text(&catalog, &menu),
+            "Mute: On, SOMETHING_ELSE=2, Output size: 1920 × 1080 (1080p)"
+        );
+    }
+
+    #[test]
+    fn groups_get_headings_and_dependent_rows_are_greyed_out() {
+        let catalog = Catalog::builtin().unwrap();
+        let mut values = SettingsValues::default();
+        let rows = |values: &SettingsValues| {
+            model_rows(
+                &catalog,
+                values,
+                "Display and graphics",
+                true,
+                &TurnedOff::default(),
+                &BTreeMap::new(),
+            )
+        };
+        let shown = rows(&values);
+        let headings: Vec<_> = shown
+            .iter()
+            .filter(|r| !r.heading.is_empty())
+            .map(|r| r.heading.to_string())
+            .collect();
+        assert_eq!(
+            headings,
+            [
+                "DISPLAY",
+                "UPSCALING AND FRAME GENERATION",
+                "GRAPHICS",
+                "LEVEL OF DETAIL"
+            ]
+        );
+        let framegen = |rows: &[SettingRow]| {
+            rows.iter()
+                .find(|r| r.key == "VICTORY_FIDELITYFX_FRAMEGEN")
+                .unwrap()
+                .clone()
+        };
+        assert!(!framegen(&shown).enabled);
+        apply_edit(&catalog, &mut values, "VICTORY_FSR_4K", "Quality").unwrap();
+        assert!(framegen(&rows(&values)).enabled);
+        // A toggle sends 1: native render resolution stores its own on value and turns FSR 4 off.
+        assert_eq!(
+            apply_edit(&catalog, &mut values, "VICTORY_RENDER_SCALE", "1").unwrap(),
+            ["VICTORY_FSR_4K"]
+        );
+        assert_eq!(values.curated["VICTORY_RENDER_SCALE"], "1.0");
+        let native = rows(&values)
+            .into_iter()
+            .find(|r| r.key == "VICTORY_RENDER_SCALE")
+            .unwrap();
+        assert_eq!(native.value, "1");
+        // lsfg-vk is another frame generation: naming a profile turns AMD's off.
+        apply_edit(&catalog, &mut values, "VICTORY_FSR_4K", "Quality").unwrap();
+        apply_edit(&catalog, &mut values, "VICTORY_FIDELITYFX_FRAMEGEN", "1").unwrap();
+        assert_eq!(
+            apply_edit(&catalog, &mut values, "LSFGVK_PROFILE", "victory").unwrap(),
+            ["VICTORY_FIDELITYFX_FRAMEGEN"]
+        );
     }
 }

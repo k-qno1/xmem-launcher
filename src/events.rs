@@ -36,9 +36,11 @@ pub enum Outcome {
 /// the JSON report (`report`) as an `error` event; the player reads `Outcome::Failed`'s message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
-    /// Tools the build needs, with the Arch packages that have them.
+    /// Tools the build needs, with the packages that have them for the system's package manager (`pacman`,
+    /// `dnf`) when the launcher knows it.
     MissingTools {
         tools: Vec<String>,
+        manager: Option<&'static str>,
         packages: Vec<String>,
     },
     /// No game dump is set (run.sh `no game:`).
@@ -55,11 +57,6 @@ pub enum Problem {
     /// The script stopped with this status and said nothing the launcher recognises.
     Exit {
         code: Option<i32>,
-    },
-    /// A launcher fix (builder::fixes) could not build its tool.
-    Fix {
-        id: String,
-        text: String,
     },
 }
 
@@ -84,13 +81,6 @@ pub enum Event {
     Line {
         job: JobId,
         text: String,
-    },
-    /// A launcher fix (builder::fixes) was applied to the next step, or found not needed.
-    Fix {
-        job: JobId,
-        id: String,
-        applied: bool,
-        why: String,
     },
     /// Why the job is about to fail (sent before its `Finished`).
     Problem {

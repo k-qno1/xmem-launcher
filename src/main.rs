@@ -50,6 +50,10 @@ enum Command {
         profile: Option<String>,
         json: bool,
     },
+    /// `prerequisites [--json]`: what the build needs that this system lacks (cli.rs).
+    Prerequisites {
+        json: bool,
+    },
     /// Go back to the previous launcher version (update::files).
     Rollback,
     Version,
@@ -98,6 +102,13 @@ fn parse_wrapped(name: &str, rest: &[String]) -> Result<Command, String> {
 fn parse(args: &[String]) -> Result<Command, String> {
     if let Some(name @ ("setup" | "run")) = args.first().map(String::as_str) {
         return parse_wrapped(name, &args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("prerequisites") {
+        return match &args[1..] {
+            [] => Ok(Command::Prerequisites { json: false }),
+            [flag] if flag == "--json" => Ok(Command::Prerequisites { json: true }),
+            _ => Err("prerequisites takes only --json".into()),
+        };
     }
     let mut command = Command::Window;
     let mut profile = None;
@@ -187,7 +198,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
     Ok(command)
 }
 
-const USAGE: &str = "usage: xmem-launcher setup [sdk|dlls|mesa|vkd3d|wine|prefix|victory|fsr4]... [--profile <id>] [--json]\n       xmem-launcher run shaders|play [--profile <id>] [--json]\n       xmem-launcher [--play [--profile <id>]] [--self-check] [--rollback] [--screenshot <page> <file.png> [WIDTHxHEIGHT] [--screenshot-step 1..5] [--screenshot-section <name>] [--screenshot-demo build|failed|update|controller|shortcuts|shortcuts-built]] [--software-renderer] [--version]";
+const USAGE: &str = "usage: xmem-launcher setup [sdk|dlls|mesa|vkd3d|wine|prefix|victory|fsr4]... [--profile <id>] [--json]\n       xmem-launcher run shaders|play [--profile <id>] [--json]\n       xmem-launcher prerequisites [--json]\n       xmem-launcher [--play [--profile <id>]] [--self-check] [--rollback] [--screenshot <page> <file.png> [WIDTHxHEIGHT] [--screenshot-step 1..5] [--screenshot-section <name>] [--screenshot-demo build|failed|update|controller|shortcuts|shortcuts-built|upscaling|menu]] [--software-renderer] [--version]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -219,8 +230,11 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Command::Prerequisites { json } = command {
+        return ExitCode::from(cli::prerequisites(json));
+    }
     let result = match command {
-        Command::Wrapped { .. } => unreachable!("handled above"),
+        Command::Wrapped { .. } | Command::Prerequisites { .. } => unreachable!("handled above"),
         Command::Window => app::run(args.iter().any(|a| a == "--software-renderer")),
         Command::SelfCheck => app::self_check(),
         Command::Play { profile } => play::play_headless(profile.as_deref()),
@@ -300,6 +314,11 @@ mod tests {
             })
         );
         assert!(parse(&args(&["run", "build"])).is_err());
+        assert_eq!(
+            parse(&args(&["prerequisites", "--json"])),
+            Ok(Command::Prerequisites { json: true })
+        );
+        assert!(parse(&args(&["prerequisites", "mesa"])).is_err());
         assert!(parse(&args(&["setup", "--fast"])).is_err());
         assert_eq!(
             parse(&args(&["--screenshot", "home", "/t/a.png", "800x600"])),

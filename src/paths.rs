@@ -106,6 +106,11 @@ impl ProfilePaths {
     pub fn state(&self) -> PathBuf {
         self.root.join("state")
     }
+    /// The in-game menu's saved settings (`VICTORY_MENU=1`, F1): run.sh reads `local/menu.conf` after run.conf, so
+    /// they override this profile's settings.
+    pub fn menu_conf(&self) -> PathBuf {
+        self.state().join("menu.conf")
+    }
     /// The Proton prefix (env.sh: `WINEPREFIX=$state/prefix`).
     pub fn prefix(&self) -> PathBuf {
         self.state().join("prefix")
