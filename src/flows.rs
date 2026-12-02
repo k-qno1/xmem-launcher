@@ -124,6 +124,31 @@ impl BuildOptions {
 }
 
 /// Update and the first build: clone or fetch → the pin or the branch head → checkout → prepare → setup.sh steps.
+/// Build from scratch (Settings → Storage → Rebuild from scratch): the build files go first, then the usual build.
+/// Inside the job, so removing gigabytes neither stalls the window nor races a build or the game.
+#[allow(clippy::too_many_arguments)]
+pub fn rebuild_job(
+    paths: Paths,
+    upstream: Upstream,
+    pin: Option<String>,
+    catalog: Catalog,
+    profile: Profile,
+    toolchain: Box<dyn Toolchain>,
+    options: BuildOptions,
+) -> impl FnOnce(JobId, &EventSink, &CancelToken) -> Result<Outcome> + Send + 'static {
+    let check = paths.clone();
+    let build = build_job(paths, upstream, pin, catalog, profile, toolchain, options);
+    move |job, sink, cancel| {
+        refuse_while_the_game_runs(&check)?;
+        sink.send(Event::Line {
+            job,
+            text: crate::i18n::t("Removing the previous build files…"),
+        });
+        crate::storage::clean_build_files(&check)?;
+        build(job, sink, cancel)
+    }
+}
+
 pub fn build_job(
     paths: Paths,
     upstream: Upstream,
@@ -225,10 +250,7 @@ pub fn run_now(
     cancel: &CancelToken,
 ) -> Result<Outcome> {
     let (log, events) = crate::logbook::run_log(paths, mode.arg());
-    let built = builder::BuildRecord::load(paths)
-        .ok()
-        .flatten()
-        .map(|b| b.sha);
+    let built = builder::BuildRecord::usable(paths).map(|b| b.sha);
     let report = crate::report::Report::to_file_and(
         &events,
         also,
@@ -424,12 +446,13 @@ mod tests {
         let toolchain = Box::new(HostToolchain {
             path: Some(bin.into_os_string()),
         });
+        let path = toolchain.path.clone();
         let job = build_job(
             home.paths.clone(),
-            upstream,
+            upstream.clone(),
             Some(first[..8].into()),
-            catalog,
-            profile,
+            catalog.clone(),
+            profile.clone(),
             toolchain,
             BuildOptions::default(),
         );
@@ -438,5 +461,43 @@ mod tests {
         assert_eq!(outcome, Outcome::Done);
         let record = builder::BuildRecord::load(&home.paths).unwrap().unwrap();
         assert_eq!(record.sha, first);
+
+        // Rebuild from scratch: the build files go, then the same build runs and is recorded again.
+        let source = home.paths.source();
+        let old = source.join("target/x86_64-pc-windows-msvc/release/victory.exe");
+        let stale = source.join("deps/mesa-build/stale.o");
+        for file in [&old, &stale] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "old").unwrap();
+        }
+        let rebuild = rebuild_job(
+            home.paths.clone(),
+            upstream,
+            Some(first[..8].into()),
+            catalog,
+            profile,
+            Box::new(HostToolchain { path }),
+            BuildOptions::default(),
+        );
+        let (sink, seen) = EventSink::collecting();
+        assert_eq!(
+            rebuild(JobId::next(), &sink, &CancelToken::new()).unwrap(),
+            Outcome::Done
+        );
+        assert!(
+            !old.exists() && !stale.exists(),
+            "the old build files are gone"
+        );
+        assert!(source.join("setup.sh").is_file(), "the checkout is kept");
+        assert_eq!(
+            builder::BuildRecord::load(&home.paths)
+                .unwrap()
+                .unwrap()
+                .sha,
+            first
+        );
+        assert!(seen.lock().unwrap().iter().any(
+            |event| matches!(event, Event::Line { text, .. } if text.contains("previous build files"))
+        ));
     }
 }

@@ -10,7 +10,11 @@ export global StorageView {
     in-out property <string> pending-list;
     in-out property <string> status;
     in-out property <bool> busy;
+    // The confirmation is for Rebuild from scratch, not a clean-up.
+    in-out property <bool> rebuilding;
     callback refresh();
+    callback review-rebuild();
+    callback rebuild();
     callback review(string);
     callback clean(string);
     callback cancel();
@@ -27,6 +31,7 @@ export component StoragePanel inherits Rectangle {
             height: 44px; spacing: 8px;
             Rectangle { horizontal-stretch: 1; }
             Action { icon: "refresh"; label: "Refresh"; kind: ActionKind.secondary; enabled: !StorageView.busy; activate => { StorageView.refresh(); } }
+            Action { icon: "wrench"; label: "Rebuild from scratch"; kind: ActionKind.secondary; enabled: !StorageView.busy; activate => { StorageView.review-rebuild(); } }
             Action { icon: "trash"; label: "Clean all"; kind: ActionKind.danger; enabled: !StorageView.busy; activate => { StorageView.review("all"); } }
         }
         if StorageView.status != "": Body { text: StorageView.status; }
@@ -62,13 +67,14 @@ export component StoragePanel inherits Rectangle {
             background: Ink.raised; border-color: Ink.line; border-width: 1px; border-radius: 10px;
             VerticalLayout {
                 padding: 22px; spacing: 13px;
-                Text { text: Locale.t("Clean up storage?"); color: Ink.text; font-size: 24px; font-weight: 700; }
+                Text { text: StorageView.rebuilding ? Locale.t("Rebuild from scratch?") : Locale.t("Clean up storage?"); color: Ink.text; font-size: 24px; font-weight: 700; }
                 Body { text: StorageView.pending-list; wrap: word-wrap; vertical-stretch: 1; }
                 if StorageView.busy: Body { text: Locale.t("Cleanup is unavailable while a build or game is running."); color: Ink.warn-text; }
                 HorizontalLayout {
                     horizontal-stretch: 1; Rectangle { horizontal-stretch: 1; }
                     Action { label: "Cancel"; kind: ActionKind.secondary; activate => { StorageView.cancel(); } }
-                    Action { icon: "trash"; label: "Clean up"; kind: ActionKind.danger; enabled: !StorageView.busy; activate => { StorageView.clean(StorageView.pending-key); } }
+                    if !StorageView.rebuilding: Action { icon: "trash"; label: "Clean up"; kind: ActionKind.danger; enabled: !StorageView.busy; activate => { StorageView.clean(StorageView.pending-key); } }
+                    if StorageView.rebuilding: Action { icon: "wrench"; label: "Rebuild"; kind: ActionKind.primary; enabled: !StorageView.busy; activate => { StorageView.rebuild(); } }
                 }
             }
         }

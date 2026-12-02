@@ -139,6 +139,25 @@ impl BuildRecord {
     pub fn load(paths: &Paths) -> Result<Option<Self>> {
         crate::fsx::read_json(&paths.build_record())
     }
+
+    /// The build, when what run.sh starts is still there: VIctory's victory.exe (release or diag) and the Mesa
+    /// driver setup.sh installed. Cleaning the build files (Settings → Storage), or deleting them by hand, leaves a
+    /// record of a build that cannot run; that counts as not built, so Home offers Build again.
+    pub fn usable(paths: &Paths) -> Option<Self> {
+        let record = Self::load(paths).ok().flatten()?;
+        products_present(&paths.source()).then_some(record)
+    }
+}
+
+/// Whether `source` holds what run.sh needs to start the game (its "not built yet" check).
+pub fn products_present(source: &std::path::Path) -> bool {
+    let target = source.join("target/x86_64-pc-windows-msvc");
+    let exe = ["release", "diag"]
+        .iter()
+        .any(|profile| target.join(profile).join("victory.exe").is_file());
+    exe && source
+        .join("deps/mesa-inst/share/vulkan/icd.d/radeon_icd.x86_64.json")
+        .is_file()
 }
 
 pub struct BuildRequest {

@@ -114,7 +114,7 @@ pub fn play_headless(profile: Option<&str>) -> Result<()> {
             None => store.ensure_default()?,
         },
     };
-    let built = crate::builder::BuildRecord::load(&paths)?.is_some();
+    let built = crate::builder::BuildRecord::usable(&paths).is_some();
     let has_game_files = selected
         .game_dir
         .as_deref()

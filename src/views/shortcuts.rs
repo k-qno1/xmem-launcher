@@ -42,12 +42,7 @@ fn open(window: &AppWindow, ctx: &AppContext) {
     view.set_game_menu(exists(play.as_ref(), Place::Menu));
     view.set_game_desktop(exists(play.as_ref(), Place::Desktop));
     view.set_has_desktop(folders.desktop.is_some());
-    view.set_game_available(
-        crate::builder::BuildRecord::load(&ctx.paths)
-            .ok()
-            .flatten()
-            .is_some(),
-    );
+    view.set_game_available(crate::builder::BuildRecord::usable(&ctx.paths).is_some());
     view.set_profile_name(
         ctx.active_profile()
             .map(|p| p.name)

@@ -59,7 +59,7 @@ fn update(window: &AppWindow, ctx: &AppContext) {
             return;
         }
     };
-    let build = builder::BuildRecord::load(&ctx.paths).ok().flatten();
+    let build = builder::BuildRecord::usable(&ctx.paths);
     let busy_kind = ctx.jobs.running().last().map(|(_, kind)| *kind);
     let building = busy_kind == Some(JobKind::Build);
     ui.set_ready(true);
@@ -226,7 +226,7 @@ fn read_feed(ctx: Rc<AppContext>, window: slint::Weak<AppWindow>) {
         .map(|state| {
             (
                 state,
-                builder::BuildRecord::load(&paths).ok().flatten().map(|b| {
+                builder::BuildRecord::usable(&paths).map(|b| {
                     // The installed build and the commits before it.
                     let history = Source {
                         paths: &paths,
@@ -376,31 +376,56 @@ fn feed_row(c: &Commit, installed: bool, older: bool, language: &str) -> FeedRow
     }
 }
 pub(crate) fn start_build(window: &AppWindow, ctx: &Rc<AppContext>) {
+    start_build_job(window, ctx, false);
+}
+
+/// Builds; `fresh`: removes the build files first (Rebuild from scratch). Opens the progress page, or says a job is
+/// already running. Returns whether it started.
+pub(crate) fn start_build_job(window: &AppWindow, ctx: &Rc<AppContext>, fresh: bool) -> bool {
     let Ok(profile) = ctx.active_profile() else {
-        return;
+        return false;
     };
     let prefs = ctx.prefs.borrow().clone();
     let options = flows::BuildOptions::from_prefs(&prefs);
     let paths = ctx.paths.clone();
     let catalog = ctx.catalog.clone();
-    let started = ctx.jobs.spawn(
-        JobKind::Build,
-        ctx.sink.clone(),
-        flows::build_job(
-            paths,
-            prefs.upstream,
-            prefs.pin,
-            catalog,
-            profile,
-            Box::new(HostToolchain::from_env()),
-            options,
-        ),
-    );
-    if started.is_some() {
+    let toolchain = Box::new(HostToolchain::from_env());
+    let started = if fresh {
+        ctx.jobs.spawn(
+            JobKind::Build,
+            ctx.sink.clone(),
+            flows::rebuild_job(
+                paths,
+                prefs.upstream,
+                prefs.pin,
+                catalog,
+                profile,
+                toolchain,
+                options,
+            ),
+        )
+    } else {
+        ctx.jobs.spawn(
+            JobKind::Build,
+            ctx.sink.clone(),
+            flows::build_job(
+                paths,
+                prefs.upstream,
+                prefs.pin,
+                catalog,
+                profile,
+                toolchain,
+                options,
+            ),
+        )
+    };
+    let started = started.is_some();
+    if started {
         ctx.navigate(Page::Launch);
     } else {
         window.global::<HomeView>().set_busy_message(true);
     }
+    started
 }
 fn start_run(window: &AppWindow, ctx: &Rc<AppContext>, mode: RunMode) {
     let Ok(profile) = ctx.active_profile() else {

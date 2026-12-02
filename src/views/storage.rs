@@ -218,10 +218,68 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
     let weak = window.as_weak();
     window.global::<StorageView>().on_cancel(move || {
         if let Some(window) = weak.upgrade() {
-            window.global::<StorageView>().set_confirming(false);
+            let view = window.global::<StorageView>();
+            view.set_confirming(false);
+            view.set_rebuilding(false);
+        }
+    });
+
+    // Rebuild from scratch: say what goes and what it builds, then remove the build files and build, as one job.
+    let weak = window.as_weak();
+    let review_ctx = ctx.clone();
+    window.global::<StorageView>().on_review_rebuild(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let view = window.global::<StorageView>();
+        if review_ctx.jobs.busy() {
+            view.set_status(
+                crate::i18n::t("A rebuild is unavailable while a build or game is running.").into(),
+            );
+            return;
+        }
+        view.set_pending_list(rebuild_question(&review_ctx).into());
+        view.set_busy(false);
+        view.set_rebuilding(true);
+        view.set_confirming(true);
+        view.set_status(SharedString::default());
+    });
+    let weak = window.as_weak();
+    let rebuild_ctx = ctx.clone();
+    window.global::<StorageView>().on_rebuild(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let view = window.global::<StorageView>();
+        view.set_confirming(false);
+        view.set_rebuilding(false);
+        if !crate::views::home::start_build_job(&window, &rebuild_ctx, true) {
+            view.set_status(
+                crate::i18n::t("A rebuild is unavailable while a build or game is running.").into(),
+            );
         }
     });
     refresh(window.as_weak(), paths, cached);
+}
+
+/// What Rebuild from scratch removes and builds: the build files' size, and the commit it follows or is pinned to.
+fn rebuild_question(ctx: &AppContext) -> String {
+    let bytes = crate::storage::build_files_bytes(&ctx.paths);
+    let prefs = ctx.prefs.borrow();
+    let from = match &prefs.pin {
+        Some(sha) => crate::i18n::tf(
+            "the pinned commit {sha}",
+            &[("sha", &sha.chars().take(7).collect::<String>())],
+        ),
+        None => crate::i18n::tf(
+            "the newest commit on {branch}",
+            &[("branch", &prefs.upstream.branch)],
+        ),
+    };
+    crate::i18n::tf(
+        "This removes the build files ({size}) and builds Mesa, vkd3d-proton and VIctory again from {from}. It takes about as long as the first build.\n\nProfiles, saves, settings, shader caches and Proton are kept.",
+        &[("size", &size(bytes)), ("from", &from)],
+    )
 }
 
 #[cfg(test)]
