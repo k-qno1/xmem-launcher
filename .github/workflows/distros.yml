@@ -1,0 +1,98 @@
+name: Distro builds
+
+# Builds Mesa through the launcher on fresh Arch and Fedora containers, against upstream main:
+# `xmem-launcher prerequisites` must ask for exactly the packages that make the build work (installed for real,
+# no stand-ins), so a wrong or missing package mapping fails here. Arch covers its derivatives (CachyOS, Manjaro…),
+# Fedora covers Nobara. Run by hand (Actions → Distro builds → Run workflow), e.g. after changing the dependency
+# check or when upstream moves its Mesa pin.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  UPSTREAM: https://github.com/lobomfz/VIctory-xmem.git
+
+concurrency:
+  group: distros-${{ github.ref }}
+
+jobs:
+  launcher:
+    name: Build the launcher
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Slint and gilrs build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential pkg-config libudev-dev libfontconfig1-dev libfreetype6-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcursor-dev libxi-dev \
+            libxrandr-dev libxrender-dev libxfixes-dev libxext-dev \
+            libegl1-mesa-dev libgl1-mesa-dev
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - name: Restore the cargo cache from main
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-release-${{ runner.os }}-rust-1.98.1-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-release-${{ runner.os }}-rust-1.98.1-
+      - name: Build
+        run: cargo build --release --locked
+      - name: Keep the binary for the distro jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xmem-launcher
+          path: target/release/xmem-launcher
+          retention-days: 7
+
+  mesa:
+    name: Mesa on ${{ matrix.image }}
+    needs: launcher
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['archlinux:latest', 'fedora:latest']
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch the launcher
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xmem-launcher
+          path: ${{ runner.temp }}/launcher
+      - name: Fetch upstream main
+        run: |
+          git clone --depth 1 "$UPSTREAM" "$RUNNER_TEMP/clone"
+          echo "Upstream: $(git -C "$RUNNER_TEMP/clone" rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          mkdir "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/clone" archive HEAD | tar -x -C "$RUNNER_TEMP/upstream"
+      - name: Build Mesa through the launcher
+        run: |
+          chmod 755 "$RUNNER_TEMP/launcher/xmem-launcher"
+          tests/distros/run.sh '${{ matrix.image }}' "$RUNNER_TEMP/launcher/xmem-launcher" \
+            "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/out"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/out
+          retention-days: 14
