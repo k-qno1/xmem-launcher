@@ -81,6 +81,9 @@ describes the shared UI components, and [AGENTS.md](AGENTS.md) has the rules for
 
 Heavy inspiration from [Longshot Launcher](https://git.magicbean.dev/MagicBeanDev/LongshotLauncher) (GPL-3.0-or-later).
 
+Thanks to [ARustyOven](https://github.com/ARustyOven) for the themes (Original, Light and Dark,
+[#1](https://github.com/k-qno1/xmem-launcher/pull/1)).
+
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).

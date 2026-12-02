@@ -20,11 +20,13 @@ pub enum Channel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
-    /// The launcher's own deep purple look.
-    #[default]
-    Original,
     Light,
     Dark,
+    /// The launcher's own deep purple look. Also any theme this build does not know (a settings file from a newer
+    /// launcher), so the rest of the settings still load.
+    #[default]
+    #[serde(other)]
+    Original,
 }
 
 /// Which repository and branch the emulator follows (Settings → Source).
@@ -144,6 +146,18 @@ mod tests {
         })
         .unwrap();
         assert!(json.contains(r#""theme":"dark""#));
+        let newer: Prefs =
+            serde_json::from_str(r#"{"theme":"sepia","channel":"nightly"}"#).unwrap();
+        assert_eq!(
+            newer.theme,
+            Theme::Original,
+            "an unknown theme reads as Original"
+        );
+        assert_eq!(
+            newer.channel,
+            Channel::Nightly,
+            "and the other settings still load"
+        );
     }
 
     #[test]
