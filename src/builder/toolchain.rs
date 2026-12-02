@@ -583,3 +583,34 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod readme {
+    use super::*;
+
+    /// The README's manual install commands are what the launcher would install on a bare system, word for word.
+    #[test]
+    fn readme_install_commands_match_the_install_plan() {
+        let readme = include_str!("../../README.md");
+        let everything: Vec<String> = SETUP_TOOLS
+            .iter()
+            .map(|t| t.to_string())
+            .chain(MESA_MODULES.iter().map(|m| format!("pkg-config:{m}")))
+            .collect();
+        for manager in [PackageManager::Pacman, PackageManager::Dnf] {
+            let plan = install_plan(&everything, manager).unwrap();
+            let command = format!("sudo {}", manager.command(&plan.packages));
+            let command = command
+                .replace(" --noconfirm", "")
+                .replace("install -y", "install");
+            assert!(
+                readme.lines().any(|line| line == command),
+                "README needs this line:\n{command}"
+            );
+            if let Some(then) = &plan.then {
+                let then = then.join(" ");
+                assert!(readme.contains(&then), "README needs: {then}");
+            }
+        }
+    }
+}
