@@ -527,5 +527,13 @@
   "No desktop folder was found for a desktop shortcut.": "No se encontró la carpeta del escritorio para el acceso directo.",
   "Kept. Open shows the profile's saves.": "Se conserva. Abrir muestra las partidas guardadas del perfil.",
   "Open": "Abrir",
-  "Could not open the folder: {error}": "No se pudo abrir la carpeta: {error}"
+  "Could not open the folder: {error}": "No se pudo abrir la carpeta: {error}",
+  "Themes": "Temas",
+  "Choose how the launcher looks.": "Elige el aspecto del launcher.",
+  "Original": "Original",
+  "Light": "Claro",
+  "Dark": "Oscuro",
+  "Deep purple with pink highlights. The default.": "Morado intenso con detalles en rosa. El predeterminado.",
+  "Bright and clean, with the same pink and purple accents.": "Luminoso y limpio, con los mismos detalles en rosa y morado.",
+  "Neutral charcoal, with the same pink and purple accents.": "Gris carbón neutro, con los mismos detalles en rosa y morado."
 }

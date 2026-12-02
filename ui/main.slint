@@ -1,5 +1,6 @@
 // The launcher window: a header with the pages and the profile, then the open page.
-import { ControllerHint, Ink, Locale, Pressable } from "widgets.slint";
+import { ControllerHint, Ink, Locale, Pressable, Theme } from "widgets.slint";
+import { Palette } from "std-widgets.slint";
 import { Page, Shell } from "shell.slint";
 import { HomeView, HomePage } from "home.slint";
 import { LaunchView, LaunchPage } from "launch.slint";
@@ -7,12 +8,13 @@ import { SetupView, SetupPage } from "setup.slint";
 import { SettingsView, SettingsPage } from "settings.slint";
 import { ProfilesView, ProfilesPage, ProfileChip } from "profiles.slint";
 import { LogsView, LogsPage } from "logs.slint";
+import { ThemesView } from "themes.slint";
 import { StorageView } from "storage.slint";
 import { GalleryPage } from "gallery.slint";
 import { ShortcutsView, ShortcutsDialog } from "shortcuts.slint";
 
 // Every global Rust sets must be exported from here.
-export { Ink, Locale, Page, Shell, HomeView, LaunchView, SetupView, SettingsView, ProfilesView, LogsView, StorageView, ShortcutsView }
+export { Ink, Locale, Page, Shell, Theme, HomeView, LaunchView, SetupView, SettingsView, ProfilesView, LogsView, ThemesView, StorageView, ShortcutsView }
 
 component Tab inherits Pressable {
     in property <string> label;
@@ -87,6 +89,10 @@ export component AppWindow inherits Window {
     preferred-width: 1280px;
     preferred-height: 800px;
     background: Ink.page;
+    // The standard widgets (scroll bars, drop-down lists) follow the theme: light for Light, dark otherwise.
+    property <Theme> theme: Ink.theme;
+    init => { Palette.color-scheme = Ink.theme == Theme.light ? ColorScheme.light : ColorScheme.dark; }
+    changed theme => { Palette.color-scheme = Ink.theme == Theme.light ? ColorScheme.light : ColorScheme.dark; }
 
     FocusScope {
       width: parent.width;

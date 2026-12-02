@@ -3,6 +3,7 @@ import { Ink, Locale, Pressable, Heading, Body, Action, ActionKind, TextLink, Ca
 import { ScrollView } from "std-widgets.slint";
 import { StoragePanel } from "storage.slint";
 import { ShortcutsView } from "shortcuts.slint";
+import { ThemeChoices } from "themes.slint";
 
 export struct SettingRow {
     key: string, label: string, help: string, value: string, kind: string,
@@ -261,7 +262,7 @@ export component SettingsPage inherits Rectangle {
                 }
                 Rectangle { height: 16px; }
                 HorizontalLayout { padding-left: 12px; padding-top: 6px; padding-bottom: 8px; Kicker { text: Locale.t("LAUNCHER"); } }
-                for item[index] in ["Proton and source", "Updates", "Storage", "Steam and desktop"]: NavItem {
+                for item[index] in ["Proton and source", "Updates", "Storage", "Steam and desktop", "Themes"]: NavItem {
                     label: Locale.t(item); selected: SettingsView.section == item; activate => { SettingsView.select-section(item); }
                 }
                 Rectangle { vertical-stretch: 1; }
@@ -294,6 +295,10 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
                 if SettingsView.message != "": Body { text: SettingsView.message; }
+            }
+            if SettingsView.section == "Themes": SettingsScaffold {
+                horizontal-stretch: 1; vertical-stretch: 1; title: "Themes"; subtitle: "Choose how the launcher looks.";
+                ThemeChoices { horizontal-stretch: 1; vertical-stretch: 0; }
             }
             if SettingsView.section == "Updates": SettingsScaffold {
                 horizontal-stretch: 1; vertical-stretch: 1; title: "Updates"; subtitle: "Launcher updates, language and what happens when the game starts.";
@@ -343,7 +348,7 @@ export component SettingsPage inherits Rectangle {
                     SourceColumn { horizontal-stretch: 1; vertical-stretch: 0; }
                 }
             }
-            if SettingsView.section != "Storage" && SettingsView.section != "Steam and desktop" && SettingsView.section != "Updates" && SettingsView.section != "Proton and source": SettingsScaffold {
+            if SettingsView.section != "Storage" && SettingsView.section != "Steam and desktop" && SettingsView.section != "Themes" && SettingsView.section != "Updates" && SettingsView.section != "Proton and source": SettingsScaffold {
                 horizontal-stretch: 1; vertical-stretch: 1;
                 title: SettingsView.section;
                 subtitle: Locale.fill(Locale.t("Saved to {profile}. Takes effect the next time you press Play."), "profile", SettingsView.profile-name);

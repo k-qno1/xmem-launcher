@@ -1,0 +1,120 @@
+// Themes (Settings → Launcher → Themes): pick how the launcher looks. Each choice shows a small preview drawn in that theme's own colours.
+import { Ink, InkColours, Locale, Pressable, Theme } from "widgets.slint";
+
+export global ThemesView {
+    // Rust applies the theme (Ink.theme) and saves it.
+    callback choose(Theme);
+}
+
+// A miniature launcher window in one theme's colours: header with the wordmark and a tab, a card with text lines
+// and a Play button.
+component ThemePreview inherits Rectangle {
+    in property <InkColours> colours;
+    height: 132px;
+    border-radius: 8px;
+    clip: true;
+    background: colours.page;
+    border-width: 1px;
+    border-color: colours.line;
+    // Header.
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: 26px;
+        background: colours.well;
+        Rectangle { x: 12px; y: 9px; width: 34px; height: 8px; border-radius: 4px; background: colours.spectrum; }
+        Rectangle { x: 60px; y: 0px; width: 40px; height: parent.height; background: colours.raised; }
+        Rectangle { x: 60px; y: parent.height - 2px; width: 40px; height: 2px; background: colours.accent; }
+        Rectangle { x: 68px; y: 11px; width: 24px; height: 4px; border-radius: 2px; background: colours.text; }
+        Rectangle { x: 112px; y: 11px; width: 28px; height: 4px; border-radius: 2px; background: colours.muted; }
+    }
+    // Card.
+    Rectangle {
+        x: 12px; y: 38px; width: parent.width - 24px; height: parent.height - 50px;
+        background: colours.raised;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: colours.line;
+        Rectangle { x: 12px; y: 14px; width: min(parent.width * 0.5, 120px); height: 8px; border-radius: 4px; background: colours.text; }
+        Rectangle { x: 12px; y: 30px; width: min(parent.width * 0.7, 170px); height: 5px; border-radius: 2.5px; background: colours.muted; }
+        Rectangle { x: 12px; y: 41px; width: min(parent.width * 0.55, 130px); height: 5px; border-radius: 2.5px; background: colours.muted; }
+        Rectangle {
+            x: parent.width - self.width - 12px; y: parent.height - self.height - 12px;
+            width: 58px; height: 22px; border-radius: 5px;
+            background: colours.accent;
+            Rectangle { width: 26px; height: 4px; border-radius: 2px; background: colours.on-accent; }
+        }
+    }
+}
+
+component ThemeOption inherits Pressable {
+    in property <Theme> theme;
+    in property <string> title;
+    in property <string> detail;
+    property <bool> checked: Ink.theme == root.theme;
+    // Equal shares of the row, whatever the length of each text.
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    min-width: 150px;
+    feedback-radius: Ink.card-radius;
+    accessible-role: radio-button;
+    accessible-checked: root.checked;
+    accessible-label: Locale.t(root.title);
+    activate => { ThemesView.choose(root.theme); }
+    Rectangle {
+        background: root.checked ? Ink.selected : Ink.raised;
+        animate background { duration: 160ms; }
+        border-radius: Ink.card-radius;
+        border-width: (Ink.focus-visible && root.has-focus) ? 2px : 1px;
+        border-color: (Ink.focus-visible && root.has-focus) ? Ink.focus : root.checked ? Ink.accent : Ink.line;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 14px;
+            ThemePreview { colours: Ink.colours-of(root.theme); }
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: start;
+                    padding-top: 1px;
+                    Rectangle {
+                        width: Ink.radio-size; height: Ink.radio-size;
+                        border-radius: self.width / 2;
+                        border-width: 2px;
+                        border-color: root.checked ? Ink.accent : Ink.line;
+                        Rectangle {
+                            width: root.checked ? 10px : 0px; height: self.width;
+                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                            border-radius: self.width / 2; background: Ink.accent;
+                            animate width { duration: 160ms; easing: ease-out; }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: start;
+                    spacing: 3px;
+                    Text { text: Locale.t(root.title); color: Ink.text; font-size: Ink.row-title-size; font-weight: 600; }
+                    Text { text: Locale.t(root.detail); color: Ink.muted; font-size: Ink.help-size; wrap: word-wrap; }
+                }
+            }
+        }
+    }
+}
+
+// The three choices side by side.
+export component ThemeChoices inherits HorizontalLayout {
+    spacing: Ink.rhythm-4;
+    ThemeOption {
+        theme: Theme.original;
+        title: "Original";
+        detail: "Deep purple with pink highlights. The default.";
+    }
+    ThemeOption {
+        theme: Theme.light;
+        title: "Light";
+        detail: "Bright and clean, with the same pink and purple accents.";
+    }
+    ThemeOption {
+        theme: Theme.dark;
+        title: "Dark";
+        detail: "Neutral charcoal, with the same pink and purple accents.";
+    }
+}

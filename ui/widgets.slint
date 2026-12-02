@@ -1,27 +1,64 @@
 // Shared UI kit. Components and spacing tokens are described in docs/ui-kit.md.
 import { ScrollView, ComboBox } from "std-widgets.slint";
+// The colours of one theme. Ink below holds the three themes and passes on the chosen one's.
+export struct InkColours {
+    page: color,
+    raised: color,
+    selected: color,
+    well: color,
+    text: color,
+    muted: color,
+    disabled: color,
+    line: color,
+    accent: color,
+    accent-hover: color,
+    on-accent: color,
+    link: color,
+    ok: color,
+    warn: color,
+    warn-text: color,
+    blue: color,
+    focus: color,
+    // Pressable's hover wash: light over dark themes, dark over light ones.
+    hover-wash: color,
+    spectrum: brush,
+}
+
+// The launcher's look (Themes page). Original is the default.
+export enum Theme { original, light, dark }
+
 export global Ink {
     in-out property <bool> focus-visible;
     in-out property <bool> controller-active;
     public pure function page-inset(page-width: length) -> length { return 44px; }
-    out property <color> page: #120f24;
-    out property <color> raised: #1c1838;
-    out property <color> selected: #2a2452;
-    out property <color> well: #0b0918;
-    out property <color> text: #f1eefb;
-    out property <color> muted: #b0a8d0;
-    out property <color> disabled: #8a82ad;
-    out property <color> line: #352f5e;
-    out property <color> accent: #ff3d9a;
-    out property <color> accent-hover: #ff5cab;
-    out property <color> on-accent: #14081f;
-    out property <color> link: #ff8fc4;
-    out property <color> ok: #9d94ff;
-    out property <color> warn: #ff8a3d;
-    out property <color> warn-text: #ffb27f;
-    out property <color> blue: #7b5cff;
-    out property <color> focus: #ff8a3d;
-    out property <brush> spectrum: @linear-gradient(100deg, #7b5cff 0%, #ff3d9a 55%, #ff8a3d 100%);
+    // Set by Rust from the saved preference.
+    in-out property <Theme> theme: Theme.original;
+    out property <InkColours> original: { page: #120f24, raised: #1c1838, selected: #2a2452, well: #0b0918, text: #f1eefb, muted: #b0a8d0, disabled: #8a82ad, line: #352f5e, accent: #ff3d9a, accent-hover: #ff5cab, on-accent: #14081f, link: #ff8fc4, ok: #9d94ff, warn: #ff8a3d, warn-text: #ffb27f, blue: #7b5cff, focus: #ff8a3d, hover-wash: #ffffff, spectrum: @linear-gradient(100deg, #7b5cff 0%, #ff3d9a 55%, #ff8a3d 100%) };
+    out property <InkColours> light: { page: #f5f3fb, raised: #ffffff, selected: #ece7fb, well: #e9e5f4, text: #1c1830, muted: #575073, disabled: #7d7797, line: #d6d0ea, accent: #d4166c, accent-hover: #e02c7d, on-accent: #ffffff, link: #b8125d, ok: #5446d6, warn: #b44f0c, warn-text: #9a4209, blue: #5e3fe0, focus: #c45a10, hover-wash: #000000, spectrum: @linear-gradient(100deg, #5e3fe0 0%, #d4166c 55%, #d9600f 100%) };
+    out property <InkColours> dark: { page: #141416, raised: #1e1e23, selected: #2d2b35, well: #0c0c0e, text: #f2f1f5, muted: #b0aebb, disabled: #86848f, line: #35343c, accent: #ff3d9a, accent-hover: #ff5cab, on-accent: #14081f, link: #ff8fc4, ok: #a49cff, warn: #ff8a3d, warn-text: #ffb27f, blue: #8a6eff, focus: #ff8a3d, hover-wash: #ffffff, spectrum: @linear-gradient(100deg, #8a6eff 0%, #ff3d9a 55%, #ff8a3d 100%) };
+    public pure function colours-of(which: Theme) -> InkColours {
+        return which == Theme.light ? root.light : which == Theme.dark ? root.dark : root.original;
+    }
+    property <InkColours> current: colours-of(root.theme);
+    out property <color> page: current.page;
+    out property <color> raised: current.raised;
+    out property <color> selected: current.selected;
+    out property <color> well: current.well;
+    out property <color> text: current.text;
+    out property <color> muted: current.muted;
+    out property <color> disabled: current.disabled;
+    out property <color> line: current.line;
+    out property <color> accent: current.accent;
+    out property <color> accent-hover: current.accent-hover;
+    out property <color> on-accent: current.on-accent;
+    out property <color> link: current.link;
+    out property <color> ok: current.ok;
+    out property <color> warn: current.warn;
+    out property <color> warn-text: current.warn-text;
+    out property <color> blue: current.blue;
+    out property <color> focus: current.focus;
+    out property <color> hover-wash: current.hover-wash;
+    out property <brush> spectrum: current.spectrum;
     out property <length> page-padding: 44px;
     out property <length> settings-padding: 48px;
     out property <length> rhythm-1: 4px;
@@ -81,7 +118,7 @@ export component Pressable inherits FocusScope {
     @children
     if root.feedback: Rectangle {
         border-radius: root.feedback-radius;
-        background: root.pressed ? #000000 : #ffffff;
+        background: root.pressed ? #000000 : Ink.hover-wash;
         opacity: !root.enabled ? 0 : root.pressed ? 0.16 : root.hovered ? 0.05 : 0;
         animate opacity { duration: 140ms; easing: ease-out; }
     }

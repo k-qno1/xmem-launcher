@@ -16,6 +16,17 @@ pub enum Channel {
     Nightly,
 }
 
+/// How the launcher looks (Themes page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// The launcher's own deep purple look.
+    #[default]
+    Original,
+    Light,
+    Dark,
+}
+
 /// Which repository and branch the emulator follows (Settings → Source).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Upstream {
@@ -57,6 +68,7 @@ pub struct Prefs {
     pub include_fsr4: bool,
     /// Close the launcher once Play has prepared the shaders and the game starts. Off keeps it open with Stop.
     pub close_on_play: bool,
+    pub theme: Theme,
 }
 
 impl Default for Prefs {
@@ -73,6 +85,7 @@ impl Default for Prefs {
             msvc_license_accepted: false,
             include_fsr4: false,
             close_on_play: true,
+            theme: Theme::Original,
         }
     }
 }
@@ -118,6 +131,19 @@ mod tests {
         assert_eq!(p.upstream, Upstream::default());
         assert!(p.check_on_start);
         assert!(p.close_on_play);
+        assert_eq!(p.theme, Theme::Original);
+    }
+
+    #[test]
+    fn theme_is_saved_by_name() {
+        let p: Prefs = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(p.theme, Theme::Light);
+        let json = serde_json::to_string(&Prefs {
+            theme: Theme::Dark,
+            ..Prefs::default()
+        })
+        .unwrap();
+        assert!(json.contains(r#""theme":"dark""#));
     }
 
     #[test]

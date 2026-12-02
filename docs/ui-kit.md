@@ -2,6 +2,10 @@
 
 Shared Slint controls live in `ui/widgets.slint`. Use these components across screens so controls keep the same dimensions, colours and interaction states. Palette colours and dimension tokens come from `Ink`.
 
+## Themes
+
+`Ink.theme` (`original`, `light`, `dark`) picks one of three `InkColours` palettes: `Ink.original` (the default), `Ink.light` and `Ink.dark`. Every colour property on `Ink` (`page`, `raised`, `accent`, `spectrum`, …) follows the chosen theme, so screens use `Ink.<colour>` and never a literal colour; a new colour token goes into `InkColours` and all three palettes. `Ink.hover-wash` is Pressable's hover tint (white on dark themes, black on Light). Settings → Launcher → Themes (`ThemeChoices` in `ui/themes.slint`, `src/views/themes.rs`) sets `Ink.theme` and saves it as `theme` in the launcher settings; the main window keeps the standard widgets' `Palette.color-scheme` in step. To render a page in another theme, put `{"set_up":true,"theme":"light"}` in `$XMEM_LAUNCHER_HOME/data/launcher/launcher-settings.json` before `--screenshot`.
+
 ## Type and spacing
 
 | Token or role | Value | Use |

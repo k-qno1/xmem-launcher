@@ -527,5 +527,13 @@
   "No desktop folder was found for a desktop shortcut.": "Nenhuma pasta da área de trabalho foi encontrada para o atalho.",
   "Kept. Open shows the profile's saves.": "Mantido. Abrir mostra os saves do perfil.",
   "Open": "Abrir",
-  "Could not open the folder: {error}": "Não foi possível abrir a pasta: {error}"
+  "Could not open the folder: {error}": "Não foi possível abrir a pasta: {error}",
+  "Themes": "Temas",
+  "Choose how the launcher looks.": "Escolha a aparência do launcher.",
+  "Original": "Original",
+  "Light": "Claro",
+  "Dark": "Escuro",
+  "Deep purple with pink highlights. The default.": "Roxo profundo com detalhes em rosa. O padrão.",
+  "Bright and clean, with the same pink and purple accents.": "Claro e limpo, com os mesmos detalhes em rosa e roxo.",
+  "Neutral charcoal, with the same pink and purple accents.": "Cinza grafite neutro, com os mesmos detalhes em rosa e roxo."
 }

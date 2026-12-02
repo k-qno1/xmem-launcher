@@ -189,6 +189,7 @@ fn build(window: &AppWindow, paths: Paths, prefs: Prefs) -> Result<Rc<AppContext
     views::storage::install(window, &ctx);
     views::profiles::install(window, &ctx);
     views::logs::install(window, &ctx);
+    views::themes::install(window, &ctx);
     views::shortcuts::install(window, &ctx);
     Ok(ctx)
 }
