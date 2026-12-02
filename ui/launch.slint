@@ -80,10 +80,10 @@ export component LaunchPage inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; vertical-stretch: 1; min-width: 0px; min-height: 0px; background: Ink.well; border-color: Ink.line; border-width: 1px; border-radius: 10px;
                 VerticalLayout { spacing: 0px;
-                    HorizontalLayout { padding-left: 16px; padding-right: 16px; padding-top: 8px; padding-bottom: 8px;
+                    HorizontalLayout { height: 44px; padding-left: 16px; padding-right: 14px; spacing: 10px; alignment: stretch;
                         Text { text: Locale.t("Output"); color: Ink.text; font-size: 14px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
                         Text { text: Locale.t("Follow latest output"); color: Ink.muted; font-size: 12px; vertical-alignment: center; }
-                        Toggle { label: "Follow latest output"; checked: LaunchView.follow-output; toggled(value) => { LaunchView.follow-output = value; if value { output-log.content-y = min(0px, output-log.height - output-log.content-height); } } }
+                        VerticalLayout { alignment: center; Toggle { small: true; label: "Follow latest output"; checked: LaunchView.follow-output; toggled(value) => { LaunchView.follow-output = value; if value { output-log.content-y = min(0px, output-log.height - output-log.content-height); } } } }
                     }
                     Rectangle { height: 1px; background: Ink.line; }
                     output-log := Flickable {

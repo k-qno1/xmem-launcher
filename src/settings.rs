@@ -21,8 +21,11 @@ pub const RESERVED: &[&str] = &["GAME", "PROTON", "WINEPREFIX", "VICTORY_DATA_DI
 pub enum Group {
     Game,
     Display,
-    /// FSR 4, native render resolution and what depends on them: shown together, as they exclude one another.
+    /// How the scene reaches the output size: one choice (the `upscaler` composite).
     Upscaling,
+    /// AMD's and lsfg-vk's frame generation: one at a time.
+    #[serde(rename = "framegen")]
+    FrameGen,
     Graphics,
     /// The game's own level-of-detail settings.
     Detail,
@@ -90,9 +93,29 @@ pub struct Setting {
     /// (`VICTORY_OUTPUT`: FSR 4 goes to 3840x2160 when it is unset).
     #[serde(default)]
     pub write_default: bool,
+    /// No row of its own: a composite shows it.
+    #[serde(default)]
+    pub hidden: bool,
+    /// A launcher-side choice that writes other settings (`sets`); its own key is never written.
+    #[serde(default)]
+    pub composite: bool,
+    /// A composite's choices → the values they give the settings it covers (the others go back to their defaults).
+    #[serde(default)]
+    pub sets: BTreeMap<String, BTreeMap<String, String>>,
+    /// A warning the row always shows (a known upstream problem with the setting).
+    #[serde(default)]
+    pub caution: String,
 }
 
 impl Setting {
+    /// The settings a composite writes.
+    pub fn covers(&self) -> std::collections::BTreeSet<&str> {
+        self.sets
+            .values()
+            .flat_map(|set| set.keys().map(String::as_str))
+            .collect()
+    }
+
     /// Whether `value` turns this setting on: a bool's on value, else anything but empty, `0` or the off value.
     pub fn is_on(&self, value: &str) -> bool {
         match self.kind {
@@ -130,6 +153,55 @@ impl SettingsValues {
             .get(&setting.key)
             .map_or(setting.default.as_str(), String::as_str)
     }
+}
+
+/// `setting`'s value in `values`. A composite's is the first choice whose settings all hold its values, else its
+/// default.
+pub fn current(catalog: &Catalog, values: &SettingsValues, setting: &Setting) -> String {
+    if !setting.composite {
+        return values.value_of(setting).to_owned();
+    }
+    setting
+        .choices
+        .iter()
+        .find(|choice| {
+            setting.sets.get(*choice).is_some_and(|set| {
+                !set.is_empty()
+                    && set.iter().all(|(key, value)| {
+                        catalog
+                            .get(key)
+                            .is_some_and(|covered| values.value_of(covered) == value)
+                    })
+            })
+        })
+        .cloned()
+        .unwrap_or_else(|| setting.default.clone())
+}
+
+/// Sets a composite to `choice`: the settings it covers go back to their defaults, then take the choice's values.
+pub fn choose(
+    catalog: &Catalog,
+    values: &mut SettingsValues,
+    setting: &Setting,
+    choice: &str,
+) -> Result<()> {
+    anyhow::ensure!(
+        setting.choices.iter().any(|c| c == choice),
+        "Choose one of the listed options."
+    );
+    for key in setting.covers() {
+        values.curated.remove(key);
+    }
+    for (key, value) in setting.sets.get(choice).into_iter().flatten() {
+        let covered = catalog
+            .get(key)
+            .context("a composite covers an unknown setting")?;
+        validate(catalog, key, value, false).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        if *value != covered.default {
+            values.curated.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(())
 }
 
 /// The in-game menu's settings in `menu.conf`, as run.sh takes them: plain `NAME=value` lines (letters, digits and
@@ -305,7 +377,7 @@ pub fn render_run_conf(
         "PROTON={}\n",
         shell_quote(&keys.proton.to_string_lossy())
     ));
-    for setting in &catalog.setting {
+    for setting in catalog.setting.iter().filter(|s| !s.composite) {
         let value = values.value_of(setting);
         let changed = value != setting.default;
         if !(changed || setting.write_default)
@@ -533,6 +605,10 @@ mod tests {
                 conflicts: Vec::new(),
                 requires: None,
                 write_default: false,
+                hidden: false,
+                composite: false,
+                sets: BTreeMap::new(),
+                caution: String::new(),
             }],
         };
         assert!(validate(&text_catalog, "TEXT_SETTING", "plain text", false).is_ok());
@@ -735,30 +811,60 @@ EXTRA_VALUE='spaces '\\'' $HOME \\ slash'\n"
     }
 
     #[test]
-    fn turning_one_upscaler_on_turns_the_others_off() {
+    fn turning_one_frame_generator_on_turns_the_other_off() {
         let c = Catalog::builtin().unwrap();
         let mut values = SettingsValues::default();
         values
             .curated
-            .insert("VICTORY_FSR_4K".into(), "quality".into());
-        values
-            .curated
             .insert("VICTORY_FIDELITYFX_FRAMEGEN".into(), "1".into());
-        assert!(resolve_conflicts(&c, &mut values, "VICTORY_FSR_4K").is_empty());
+        assert!(resolve_conflicts(&c, &mut values, "VICTORY_FIDELITYFX_FRAMEGEN").is_empty());
         values
             .curated
-            .insert("VICTORY_RENDER_SCALE".into(), "1.0".into());
+            .insert("LSFGVK_PROFILE".into(), "victory".into());
         assert_eq!(
-            resolve_conflicts(&c, &mut values, "VICTORY_RENDER_SCALE"),
-            ["VICTORY_FSR_4K"]
+            resolve_conflicts(&c, &mut values, "LSFGVK_PROFILE"),
+            ["VICTORY_FIDELITYFX_FRAMEGEN"]
         );
-        assert!(!values.curated.contains_key("VICTORY_FSR_4K"));
-        // Frame generation keeps its value; it only does nothing until FSR 4 is back.
-        assert_eq!(values.curated["VICTORY_FIDELITYFX_FRAMEGEN"], "1");
+        assert!(!values.curated.contains_key("VICTORY_FIDELITYFX_FRAMEGEN"));
         // Turning a setting off turns nothing else off.
-        values.curated.remove("VICTORY_RENDER_SCALE");
-        values.curated.insert("VICTORY_FSR_HOST".into(), "0".into());
-        assert!(resolve_conflicts(&c, &mut values, "VICTORY_FSR_HOST").is_empty());
+        values.curated.remove("LSFGVK_PROFILE");
+        assert!(resolve_conflicts(&c, &mut values, "LSFGVK_PROFILE").is_empty());
+    }
+
+    #[test]
+    fn the_upscaler_choice_writes_one_way_of_upscaling() {
+        let c = Catalog::builtin().unwrap();
+        let upscaler = c.get("upscaler").unwrap();
+        for (choice, set) in &upscaler.sets {
+            assert!(upscaler.choices.contains(choice), "{choice}");
+            for key in set.keys() {
+                assert!(c.get(key).is_some_and(|s| s.hidden), "{key} is hidden");
+            }
+        }
+        let mut values = SettingsValues::default();
+        assert_eq!(current(&c, &values, upscaler), "game");
+        choose(&c, &mut values, upscaler, "fsr4-quality").unwrap();
+        assert_eq!(values.curated["VICTORY_FSR_4K"], "quality");
+        assert_eq!(current(&c, &values, upscaler), "fsr4-quality");
+        choose(&c, &mut values, upscaler, "native").unwrap();
+        assert!(!values.curated.contains_key("VICTORY_FSR_4K"));
+        assert_eq!(current(&c, &values, upscaler), "native");
+        let conf = render_run_conf(
+            &c,
+            &LauncherKeys {
+                game: Path::new("/g"),
+                proton: Path::new("/p"),
+            },
+            &values,
+        );
+        assert!(conf.contains("VICTORY_RENDER_SCALE='1.0'\nVICTORY_UPSCALER='6'\n"));
+        assert!(
+            !conf.contains("upscaler"),
+            "the composite itself is never written"
+        );
+        choose(&c, &mut values, upscaler, "game").unwrap();
+        assert!(values.curated.is_empty());
+        assert!(choose(&c, &mut values, upscaler, "fsr5").is_err());
     }
 
     #[test]

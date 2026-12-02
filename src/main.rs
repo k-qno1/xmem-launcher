@@ -238,7 +238,8 @@ fn main() -> ExitCode {
         Command::Window => app::run(args.iter().any(|a| a == "--software-renderer")),
         Command::SelfCheck => app::self_check(),
         Command::Play { profile } => play::play_headless(profile.as_deref()),
-        Command::Rollback => update::rollback(),
+        Command::Rollback => crate::paths::resolve(&|name| std::env::var_os(name))
+            .and_then(|paths| update::rollback(&paths)),
         Command::Screenshot {
             page,
             out,
@@ -255,7 +256,7 @@ fn main() -> ExitCode {
             step,
         ),
         Command::Version => {
-            println!("xmem-launcher {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", update::files::Build::own().line());
             Ok(())
         }
         Command::Help => {

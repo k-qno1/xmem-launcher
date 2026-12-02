@@ -1,6 +1,6 @@
 //! The Shortcuts dialog (Settings → Steam and desktop → Create shortcuts…): applications-menu and desktop shortcuts
-//! that open the launcher, or play the active profile straight away (`--play`). They start the latest link
-//! (`update::files`), so updates never leave them behind. Nothing is created until the player asks.
+//! that open the launcher, or play the active profile straight away (`--play`). They start the AppImage in use by its
+//! fixed name (`update::files`), so updates never leave them behind. Nothing is created until the player asks.
 use std::rc::Rc;
 
 use launcher_ui::{AppWindow, SettingsView, ShortcutsView};
@@ -54,7 +54,7 @@ fn open(window: &AppWindow, ctx: &AppContext) {
             .unwrap_or_default()
             .into(),
     );
-    let target = crate::update::files::running().map(|p| crate::update::files::launch_path(&p));
+    let target = crate::update::files::running();
     view.set_target(
         target
             .map(|p| crate::views::home::short_path(&p))
@@ -69,9 +69,8 @@ fn save(window: &AppWindow, ctx: &AppContext) -> anyhow::Result<()> {
     use anyhow::Context;
     let view = window.global::<ShortcutsView>();
     let folders = Folders::discover()?;
-    let exe = crate::update::files::running()
-        .map(|p| crate::update::files::launch_path(&p))
-        .context("Shortcuts apply to the AppImage build only.")?;
+    let exe =
+        crate::update::files::running().context("Shortcuts apply to the AppImage build only.")?;
     let mut wanted = vec![
         (Opens::Launcher, Place::Menu, view.get_launcher_menu()),
         (Opens::Launcher, Place::Desktop, view.get_launcher_desktop()),

@@ -10,9 +10,9 @@ export struct SettingRow {
     options: [string], note: string, error: string,
     // choice-custom: the value is not one of the options, and `text` holds it.
     custom: bool, text: string,
-    // details: the ? button's text. heading: the group title above this row (first row of a group).
-    // enabled: false while a setting it needs is off. info: what turning it on turns off.
-    details: string, heading: string, enabled: bool, info: string,
+    // details: the ? button's text. heading: the group title above this row (first row of a group), heading-note: the
+    // rule the group's settings share. enabled: false while a setting it needs is off.
+    details: string, heading: string, heading-note: string, enabled: bool,
 }
 export struct ProtonRow { path: string, label: string, detail: string }
 
@@ -225,14 +225,14 @@ component SourceCard inherits VerticalLayout {
             VerticalLayout { height: 68px; vertical-stretch: 0; spacing: 6px; Text { height: 18px; vertical-stretch: 0; text: Locale.t("Branch"); color: Ink.text; font-size: 14px; font-weight: 600; } TextField { horizontal-stretch: 1; vertical-stretch: 0; text: SettingsView.branch; label: "Branch"; placeholder: "main"; edited(value) => { SettingsView.branch = value; SettingsView.source-edited = SettingsView.repository != SettingsView.saved-repository || value != SettingsView.saved-branch; } } }
             Kicker { height: 18px; vertical-stretch: 0; text: Locale.t("Build source"); }
             RadioRow { height: 72px; vertical-stretch: 0; checked: !SettingsView.pin-enabled; title: "Follow the branch"; detail: "Use the newest commit on this branch"; selected => { SettingsView.pin-change(false, SettingsView.pin); } }
-            RadioRow { height: 72px; vertical-stretch: 0; checked: SettingsView.pin-enabled; title: "Pin a commit"; detail: "Choose a commit from the branch history"; selected => { SettingsView.pin-change(true, SettingsView.pin); } }
+            RadioRow { height: 72px; vertical-stretch: 0; checked: SettingsView.pin-enabled; title: "Pin a commit"; detail: "Choose a commit from the branch history"; selected => { SettingsView.pin-change(true, SettingsView.pin == "" && SettingsView.history.length > 0 ? SettingsView.history[0] : SettingsView.pin); } }
             Select { horizontal-stretch: 1; vertical-stretch: 0; enabled: SettingsView.pin-enabled && SettingsView.history.length > 0; model: SettingsView.history; current-value: SettingsView.pin == "" && SettingsView.history.length > 0 ? SettingsView.history[0] : SettingsView.pin; selected(value) => { SettingsView.pin-change(true, value); } }
             HorizontalLayout {
                 vertical-stretch: 0; spacing: 16px; padding-top: 6px;
                 VerticalLayout {
                     horizontal-stretch: 1; spacing: 3px; alignment: center;
                     Text { text: Locale.t("Include FSR 4"); color: Ink.text; font-size: 15px; font-weight: 600; }
-                    Text { text: Locale.t("Download AMD's FSR 4 files with every build, so 4K upscaling works without a rebuild."); color: Ink.muted; font-size: 13px; wrap: word-wrap; }
+                    Text { text: Locale.t("Download AMD's FSR 4 files with every build, so choosing FSR 4 later needs no rebuild."); color: Ink.muted; font-size: 13px; wrap: word-wrap; }
                 }
                 VerticalLayout { alignment: center; Toggle { label: "Include FSR 4"; checked: SettingsView.include-fsr4; toggled(value) => { SettingsView.include-fsr4 = value; SettingsView.include-fsr4-changed(value); } } }
             }
@@ -413,13 +413,17 @@ export component SettingsPage inherits Rectangle {
                                 vertical-stretch: 0;
                                 // A group's heading; the rows above end without a divider, the heading draws its own line.
                                 if row.heading != "": Rectangle {
-                                    height: index == 0 ? 40px : 48px;
                                     if index > 0: Rectangle { y: 0px; height: 1px; background: Ink.line; }
-                                    Kicker { x: Ink.row-padding-x; y: parent.height - self.height - 6px; text: row.heading; color: Ink.accent; }
+                                    VerticalLayout {
+                                        padding-left: Ink.row-padding-x; padding-right: Ink.row-padding-x;
+                                        padding-top: index == 0 ? 18px : 26px; padding-bottom: 6px; spacing: 4px;
+                                        Kicker { text: row.heading; color: Ink.accent; }
+                                        if row.heading-note != "": Text { text: row.heading-note; color: Ink.muted; font-size: Ink.help-size; wrap: word-wrap; }
+                                    }
                                 }
                                 CardRow {
                                     vertical-stretch: 0;
-                                    title: row.label; help: row.help; warn-note: row.note; info-note: row.info; details: row.details; dimmed: !row.enabled;
+                                    title: row.label; help: row.help; warn-note: row.note; details: row.details; dimmed: !row.enabled;
                                     details-open: SettingsView.details-key == row.key;
                                     details-toggled(open) => { SettingsView.details-key = open ? row.key : ""; }
                                     divider: index < SettingsView.rows.length - 1 && SettingsView.rows[index + 1].heading == "";

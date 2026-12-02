@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use launcher_ui::{AppWindow, Page, SetupView};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::app::AppContext;
 use crate::builder::toolchain::{HostToolchain, Toolchain, detected_package_manager, install_plan};
@@ -432,17 +432,13 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
                     if let Some(window) = weak_done.upgrade() {
                         let view = window.global::<SetupView>();
                         view.set_busy(false);
-                        let missing = HostToolchain::from_env().missing();
-                        view.set_missing_tools(string_model(
-                    missing
-                        .iter()
-                        .map(|t| crate::builder::toolchain::display_name(t)),
-                ));
-                        show_install(&view, &missing);
+                        // The check updates the wizard's own list too, so Continue sees what was installed.
+                        view.invoke_check_tools();
+                        let missing = view.get_missing_tools().row_count() > 0;
                         use crate::builder::toolchain::Installed;
                         let message = match result {
-                            Installed::Done if missing.is_empty() => "Dependencies installed. Check the tools list again to continue.",
-                            Installed::Done => "Package manager finished. Check again to refresh the tools list.",
+                            Installed::Done if !missing => "Dependencies installed. Continue to the first build.",
+                            Installed::Done => "The package manager finished, but some build tools are still missing.",
                             Installed::Refused => "Administrator approval was cancelled.",
                             Installed::Failed => "The package manager could not install all dependencies.",
                             Installed::NotStarted => "Could not start the privileged package manager.",
@@ -464,7 +460,22 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
             };
             let view = window.global::<SetupView>();
             let step = WizardStep::from_number(view.get_step());
+            if step == WizardStep::Tools {
+                // Tools may have been installed outside the launcher since the list was made.
+                view.invoke_check_tools();
+            }
             if !state.borrow().can_continue(step) {
+                view.set_notice(
+                    crate::i18n::t(match step {
+                        WizardStep::Game => "Choose a game folder with the game's files first.",
+                        WizardStep::Proton => "Choose a Proton first.",
+                        WizardStep::Tools => {
+                            "Some build tools are still missing. Install them, then Continue."
+                        }
+                        _ => "",
+                    })
+                    .into(),
+                );
                 return;
             }
             if matches!(step, WizardStep::Game | WizardStep::Proton)
@@ -492,6 +503,10 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
             };
             view.set_step(next.number());
             view.set_notice(SharedString::default());
+            if next == WizardStep::Tools {
+                view.invoke_check_tools();
+                view.set_notice(SharedString::default());
+            }
             if next == WizardStep::Build {
                 update_summary(&view, &ctx, &selection.borrow());
             }
@@ -519,6 +534,10 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
                 };
                 view.set_step(previous.number());
                 view.set_notice(SharedString::default());
+                if previous == WizardStep::Tools {
+                    view.invoke_check_tools();
+                    view.set_notice(SharedString::default());
+                }
             }
         });
     }

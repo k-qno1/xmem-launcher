@@ -19,10 +19,8 @@ pub fn is_added() -> Result<bool> {
 
 /// Add or update the launcher's tile for every Steam user. Steam reads these files at startup.
 pub fn add() -> Result<()> {
-    // The latest link when there is one, so updates and rollbacks never leave the tile behind.
-    let exe = appimage_path(
-        crate::update::files::running().map(|p| crate::update::files::launch_path(&p)),
-    )?;
+    // The AppImage in use, by its fixed name: updates and rollbacks replace it where it is.
+    let exe = appimage_path(crate::update::files::running())?;
     let found = add_in(&SteamRoots::discover()?.0, &exe)?;
     ensure!(found, "No Steam userdata folders were found.");
     Ok(())
@@ -251,7 +249,7 @@ mod tests {
         let mut older = vdf::read_bytes(&fixture()).unwrap();
         older.add_legacy_profile_tile("3", "default", &image, -7);
         older.write(&shortcuts).unwrap();
-        let link = temp.path().join(crate::update::files::LATEST_LINK);
+        let link = temp.path().join(crate::update::files::FIXED_NAME);
         follow_in(std::slice::from_ref(&root), &link).unwrap();
         let file = vdf::read(&shortcuts).unwrap().unwrap();
         assert_eq!(
@@ -288,8 +286,9 @@ mod tests {
             .unwrap()
             .unwrap()
             .launcher_fields(b"appid");
-        let link = games.join(crate::update::files::LATEST_LINK);
-        std::os::unix::fs::symlink("xmem-launcher-v0.1.1-x86_64.AppImage", &link).unwrap();
+        // Up to 0.2.0 the tile started a release-named AppImage (or the link beside it); now the fixed name.
+        let link = games.join(crate::update::files::FIXED_NAME);
+        fs::rename(&versioned, &link).unwrap();
         follow_in(std::slice::from_ref(&root), &link).unwrap();
         let file = vdf::read(&shortcuts).unwrap().unwrap();
         assert_eq!(

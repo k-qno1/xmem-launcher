@@ -454,10 +454,13 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
             w.global::<HomeView>().set_launcher_update_status("".into());
             w.global::<HomeView>().set_launcher_update_busy(true);
         }
+        let paths = update_ctx.paths.clone();
         let id = update_ctx.jobs.spawn(
             JobKind::LauncherUpdate,
             update_ctx.sink.clone(),
-            move |job, sink, cancel| crate::update::install_job(&release, job, sink, cancel),
+            move |job, sink, cancel| {
+                crate::update::install_job(&paths, &release, job, sink, cancel)
+            },
         );
         update_id.set(id);
         if id.is_none()

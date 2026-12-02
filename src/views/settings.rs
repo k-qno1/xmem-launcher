@@ -23,6 +23,7 @@ fn page_groups(section: &str) -> &'static [Group] {
         "Display and graphics" => &[
             Group::Display,
             Group::Upscaling,
+            Group::FrameGen,
             Group::Graphics,
             Group::Detail,
         ],
@@ -37,7 +38,8 @@ fn group_heading(group: Group) -> String {
     match group {
         Group::Game => crate::i18n::t("Game"),
         Group::Display => crate::i18n::t("Display"),
-        Group::Upscaling => crate::i18n::t("Upscaling and frame generation"),
+        Group::Upscaling => crate::i18n::t("Upscaling"),
+        Group::FrameGen => crate::i18n::t("Frame generation"),
         Group::Graphics => crate::i18n::t("Graphics"),
         Group::Detail => crate::i18n::t("Level of detail"),
         Group::Performance => crate::i18n::t("Performance"),
@@ -47,6 +49,16 @@ fn group_heading(group: Group) -> String {
         Group::Controller => crate::i18n::t("Controller"),
     }
     .to_uppercase()
+}
+
+/// The rule a group's settings share, said once under its heading.
+fn group_note(group: Group) -> String {
+    match group {
+        Group::FrameGen => {
+            crate::i18n::t("Use one at a time: turning one on turns the others off.")
+        }
+        _ => String::new(),
+    }
 }
 
 /// Settings the last edit turned off because they cannot be on with the one it turned on: their rows say so until
@@ -59,6 +71,8 @@ struct TurnedOff {
 }
 
 thread_local! {
+    /// The GE-Proton check or download running from this page: only its lines and progress are shown here.
+    static PROTON_JOB: std::cell::Cell<Option<crate::jobs::JobId>> = const { std::cell::Cell::new(None) };
     static TURNED_OFF: std::cell::RefCell<TurnedOff> = std::cell::RefCell::new(TurnedOff::default());
 }
 
@@ -114,7 +128,7 @@ fn model_rows(
     let mut shown: Vec<_> = catalog
         .setting
         .iter()
-        .filter(|s| groups.contains(&s.group))
+        .filter(|s| groups.contains(&s.group) && !s.hidden)
         .collect();
     shown.sort_by_key(|s| groups.iter().position(|g| *g == s.group));
     let headed = shown
@@ -124,13 +138,19 @@ fn model_rows(
     shown
         .into_iter()
         .map(|s| {
-            let heading = if headed && previous != Some(s.group) {
+            let first_of_group = previous != Some(s.group);
+            let heading = if headed && first_of_group {
                 group_heading(s.group)
             } else {
                 String::new()
             };
+            let heading_note = if first_of_group {
+                group_note(s.group)
+            } else {
+                String::new()
+            };
             previous = Some(s.group);
-            let raw_value = values.value_of(s).to_owned();
+            let raw_value = settings::current(catalog, values, s);
             let changed = raw_value != s.default;
             // A toggle reads 1 or 0 whatever the setting writes (native render resolution writes 1.0).
             let raw_value = if s.kind == Kind::Bool {
@@ -153,10 +173,34 @@ fn model_rows(
             } else {
                 listed.unwrap_or(raw_value)
             };
-            let note = if let Some(value) = menu.get(&s.key) {
+            // A composite is overridden when the menu set any setting it covers.
+            let from_menu = if s.composite {
+                s.covers()
+                    .into_iter()
+                    .find_map(|key| Some((catalog.get(key)?, menu.get(key)?)))
+                    .map(|(covered, value)| {
+                        format!(
+                            "{}: {}",
+                            crate::i18n::t(&covered.label),
+                            shown_value(covered, value)
+                        )
+                    })
+            } else {
+                menu.get(&s.key).map(|value| shown_value(s, value))
+            };
+            // What the current choice needs built: a composite's covered settings decide.
+            let needs_files = if s.composite {
+                s.sets.get(text.as_str()).is_some_and(|set| {
+                    set.keys()
+                        .any(|key| catalog.get(key).is_some_and(|c| c.needs.is_some()))
+                })
+            } else {
+                s.needs.is_some() && changed
+            };
+            let note = if let Some(value) = from_menu {
                 crate::i18n::tf(
                     "The in-game menu set this to {value}, which wins over the value here.",
-                    &[("value", &shown_value(s, value))],
+                    &[("value", &value)],
                 )
             } else if turned_off.keys.contains(&s.key) {
                 crate::i18n::tf(
@@ -171,18 +215,16 @@ fn model_rows(
                     "Works only with {setting} on.",
                     &[("setting", &crate::i18n::t(&required.label))],
                 )
-            } else if s.needs.is_some() && changed && !fsr4_ready {
+            } else if needs_files && !fsr4_ready {
                 crate::i18n::t("The FSR 4 files are downloaded on the next build.")
             } else {
                 String::new()
             };
-            let info = if s.conflicts.is_empty() {
-                String::new()
-            } else {
-                crate::i18n::tf(
-                    "Cannot be on together with it, so turning this on turns off: {settings}.",
-                    &[("settings", &labels(catalog, &s.conflicts))],
-                )
+            // A known upstream problem, whatever the value.
+            let note = match (note.is_empty(), s.caution.is_empty()) {
+                (_, true) => note,
+                (true, false) => crate::i18n::t(&s.caution),
+                (false, false) => format!("{note}\n{}", crate::i18n::t(&s.caution)),
             };
             SettingRow {
                 key: s.key.clone().into(),
@@ -213,8 +255,8 @@ fn model_rows(
                 text: text.into(),
                 details: s.details.clone().into(),
                 heading: heading.into(),
+                heading_note: heading_note.into(),
                 enabled,
-                info: info.into(),
             }
         })
         .chain(if advanced {
@@ -234,8 +276,8 @@ fn model_rows(
                     text: "".into(),
                     details: "".into(),
                     heading: "".into(),
+                    heading_note: "".into(),
                     enabled: true,
-                    info: "".into(),
                 })
                 .collect::<Vec<_>>()
                 .into_iter()
@@ -276,6 +318,17 @@ fn apply_edit(
     value: &str,
 ) -> Result<Vec<String>> {
     let setting = catalog.get(key).context("Unknown setting")?;
+    if setting.composite {
+        // The control sends the choice's name; one choice at a time, so nothing else to turn off.
+        let choice = setting
+            .choice_labels
+            .iter()
+            .position(|label| label == value)
+            .and_then(|i| setting.choices.get(i))
+            .map_or(value, String::as_str);
+        settings::choose(catalog, values, setting, choice)?;
+        return Ok(Vec::new());
+    }
     let value = if setting.kind == Kind::Bool {
         match value {
             "1" => setting.on.as_deref().unwrap_or("on"),
@@ -602,7 +655,7 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
         }
         let paths = check_ctx.paths.clone();
         let sink = check_ctx.sink.clone();
-        let _ = check_ctx
+        let id = check_ctx
             .jobs
             .spawn(JobKind::ProtonInstall, sink, move |job, sink, cancel| {
                 let release = crate::proton::latest_release(&paths)?;
@@ -627,12 +680,15 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
                 }
                 Ok(Outcome::Done)
             });
+        if id.is_some() {
+            PROTON_JOB.set(id);
+        }
     });
     let install_ctx = ctx.clone();
     view.on_proton_install(move || {
         let paths = install_ctx.paths.clone();
         let sink = install_ctx.sink.clone();
-        let _ = install_ctx
+        let id = install_ctx
             .jobs
             .spawn(JobKind::ProtonInstall, sink, move |job, sink, cancel| {
                 let release = crate::proton::latest_release(&paths)?;
@@ -640,6 +696,9 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
                 sink.send(Event::ProtonsChanged);
                 Ok(Outcome::Done)
             });
+        if id.is_some() {
+            PROTON_JOB.set(id);
+        }
     });
     let source_ctx = ctx.clone();
     view.on_source_save(move |url, branch| {
@@ -676,7 +735,16 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
             set_rows(&window, &fsr_ctx);
         }
     });
+    let pin_weak = window.as_weak();
     view.on_pin_change(move |enabled, sha| {
+        // The page shows what was chosen: its controls display these values, they do not keep their own.
+        if let Some(window) = pin_weak.upgrade() {
+            let view = window.global::<SettingsView>();
+            view.set_pin_enabled(enabled);
+            if !sha.is_empty() {
+                view.set_pin(sha.clone());
+            }
+        }
         pin_ctx.prefs.borrow_mut().pin = if enabled && !sha.is_empty() {
             Some(
                 sha.split_whitespace()
@@ -690,7 +758,11 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
         let _ = pin_ctx.save_prefs();
     });
     let channel_ctx = ctx.clone();
+    let channel_weak = window.as_weak();
     view.on_channel_change(move |nightly| {
+        if let Some(window) = channel_weak.upgrade() {
+            window.global::<SettingsView>().set_nightly(nightly);
+        }
         channel_ctx.prefs.borrow_mut().channel = if nightly {
             Channel::Nightly
         } else {
@@ -714,6 +786,9 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
         crate::i18n::set_language(&active_language);
         let _ = lang_ctx.save_prefs();
         if let Some(window) = lang_weak.upgrade() {
+            window
+                .global::<SettingsView>()
+                .set_language(language.clone());
             window
                 .global::<Locale>()
                 .set_language(active_language.into());
@@ -796,10 +871,13 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
             w.global::<SettingsView>().set_launcher_update_busy(true);
             w.global::<SettingsView>().set_update_status("".into());
         }
+        let paths = install_ctx.paths.clone();
         let id = install_ctx.jobs.spawn(
             JobKind::LauncherUpdate,
             install_ctx.sink.clone(),
-            move |job, sink, cancel| crate::update::install_job(&release, job, sink, cancel),
+            move |job, sink, cancel| {
+                crate::update::install_job(&paths, &release, job, sink, cancel)
+            },
         );
         update_job_handler.set(id);
         if id.is_none()
@@ -813,7 +891,7 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
     let rollback_ctx = ctx.clone();
     let rollback_weak = window.as_weak();
     view.on_rollback_launcher(move || {
-        if let Err(e) = crate::update::rollback() {
+        if let Err(e) = crate::update::rollback(&rollback_ctx.paths) {
             if let Some(w) = rollback_weak.upgrade() {
                 w.global::<SettingsView>()
                     .set_update_status(crate::i18n::t(&e.to_string()).into());
@@ -890,12 +968,20 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
                         }
                     }
                 }
-                if let Event::Line { text, .. } = event {
+                // Only the GE-Proton job's own output belongs here, not a build's or the game's.
+                let proton_job = |job: &crate::jobs::JobId| PROTON_JOB.get() == Some(*job);
+                if let Event::Line { job, text } = event
+                    && proton_job(job)
+                {
                     let view = window.global::<SettingsView>();
-                    view.set_update_status(crate::i18n::t(text).into());
-                    view.set_download_available(text.ends_with(" is available."));
+                    view.set_update_status(text.clone().into());
+                    // The job's line is already translated: compare with the same sentence's ending.
+                    let available = crate::i18n::tf("{version} is available.", &[("version", "")]);
+                    view.set_download_available(text.ends_with(available.as_str()));
                 }
-                if let Event::Progress { done, total, .. } = event {
+                if let Event::Progress { job, done, total } = event
+                    && proton_job(job)
+                {
                     let percent = if *total == 0 {
                         0
                     } else {
@@ -905,14 +991,15 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
                         .global::<SettingsView>()
                         .set_download_progress(percent);
                 }
-                if let Event::Finished {
-                    outcome: Outcome::Failed { message, .. },
-                    ..
-                } = event
+                if let Event::Finished { job, outcome } = event
+                    && proton_job(job)
                 {
-                    window
-                        .global::<SettingsView>()
-                        .set_update_status(crate::i18n::t(message).into());
+                    PROTON_JOB.set(None);
+                    if let Outcome::Failed { message, .. } = outcome {
+                        window
+                            .global::<SettingsView>()
+                            .set_update_status(crate::i18n::t(message).into());
+                    }
                 }
             }
         }
@@ -936,7 +1023,8 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
     view.set_rollback_available(
         appimage
             .as_deref()
-            .and_then(crate::update::files::rollback_image)
+            .and_then(|running| crate::update::files::Layout::of(&ctx.paths, running))
+            .and_then(|layout| layout.rollback_image())
             .is_some(),
     );
     refresh_steam(window);
@@ -1169,7 +1257,7 @@ mod tests {
                 &BTreeMap::new(),
             )
             .into_iter()
-            .find(|row| row.key == "VICTORY_FSR_4K")
+            .find(|row| row.key == "upscaler")
             .unwrap()
             .note
             .to_string()
@@ -1313,7 +1401,8 @@ mod tests {
             headings,
             [
                 "DISPLAY",
-                "UPSCALING AND FRAME GENERATION",
+                "UPSCALING",
+                "FRAME GENERATION",
                 "GRAPHICS",
                 "LEVEL OF DETAIL"
             ]
@@ -1325,21 +1414,26 @@ mod tests {
                 .clone()
         };
         assert!(!framegen(&shown).enabled);
-        apply_edit(&catalog, &mut values, "VICTORY_FSR_4K", "Quality").unwrap();
+        apply_edit(&catalog, &mut values, "upscaler", "FSR 4 Quality").unwrap();
         assert!(framegen(&rows(&values)).enabled);
-        // A toggle sends 1: native render resolution stores its own on value and turns FSR 4 off.
-        assert_eq!(
-            apply_edit(&catalog, &mut values, "VICTORY_RENDER_SCALE", "1").unwrap(),
-            ["VICTORY_FSR_4K"]
-        );
+        // One Upscaler choice: Native replaces FSR 4, and shows as the choice.
+        apply_edit(&catalog, &mut values, "upscaler", "Native (no upscaling)").unwrap();
         assert_eq!(values.curated["VICTORY_RENDER_SCALE"], "1.0");
-        let native = rows(&values)
-            .into_iter()
-            .find(|r| r.key == "VICTORY_RENDER_SCALE")
-            .unwrap();
-        assert_eq!(native.value, "1");
+        assert!(!values.curated.contains_key("VICTORY_FSR_4K"));
+        let shown = rows(&values);
+        let upscaler = shown.iter().find(|r| r.key == "upscaler").unwrap();
+        assert_eq!(upscaler.value, "Native (no upscaling)");
+        assert!(!framegen(&shown).enabled);
+        assert!(
+            shown.iter().all(|r| r.key != "VICTORY_FSR_4K"),
+            "covered settings have no rows"
+        );
+        assert!(
+            !framegen(&shown).heading_note.is_empty(),
+            "the frame generation group says its rule once"
+        );
         // lsfg-vk is another frame generation: naming a profile turns AMD's off.
-        apply_edit(&catalog, &mut values, "VICTORY_FSR_4K", "Quality").unwrap();
+        apply_edit(&catalog, &mut values, "upscaler", "FSR 4 Quality").unwrap();
         apply_edit(&catalog, &mut values, "VICTORY_FIDELITYFX_FRAMEGEN", "1").unwrap();
         assert_eq!(
             apply_edit(&catalog, &mut values, "LSFGVK_PROFILE", "victory").unwrap(),

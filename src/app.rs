@@ -117,7 +117,7 @@ pub fn run(software_renderer: bool) -> Result<()> {
             || crate::renderer::retry_requested(),
     );
     if paths.mode != paths::InstallMode::Choosing {
-        follow_appimage();
+        follow_appimage(&paths);
     }
     let _ctx = build(&window, paths.clone(), prefs)?;
     crate::controller::start(window.as_weak());
@@ -134,23 +134,19 @@ pub fn run(software_renderer: bool) -> Result<()> {
     result
 }
 
-/// A release-named AppImage gets its version's name and the latest link (`update::files::tidy`), and Steam tiles
-/// that start an older or missing AppImage beside it start the link instead. Failures only cost the tidy-up.
-fn follow_appimage() {
-    let Some(running) = crate::update::files::running() else {
+/// The AppImage in use gets its fixed name and place (`update::files::settle`: an older layout, or a newer AppImage
+/// started by hand), and Steam tiles and desktop shortcuts that started a path now gone start it instead. Failures
+/// only cost the tidy-up.
+fn follow_appimage(paths: &Paths) {
+    let Some(settled) = crate::update::files::settle_running(paths) else {
         return;
     };
-    let running = match crate::update::files::tidy(&running) {
-        Ok(path) => path,
-        Err(error) => {
-            eprintln!("AppImage names left as they are: {error:#}");
-            running
-        }
-    };
-    let launch = crate::update::files::launch_path(&running);
     std::thread::spawn(move || {
-        if let Err(error) = crate::steam::follow(&launch) {
+        if let Err(error) = crate::steam::follow(&settled.image) {
             eprintln!("Steam tiles not updated: {error:#}");
+        }
+        if let Err(error) = crate::desktop::follow_shortcuts(&settled.retired, &settled.image) {
+            eprintln!("Shortcuts not updated: {error:#}");
         }
     });
 }
@@ -278,8 +274,8 @@ pub fn screenshot(
                 )
             }
             "update" => anyhow::ensure!(
-                matches!(page, Page::Home | Page::Settings),
-                "the update demo is for home or settings"
+                matches!(page, Page::Home | Page::Settings | Page::Setup),
+                "the update demo is for home, settings or setup"
             ),
             "controller" => {
                 anyhow::ensure!(page == Page::Home, "the controller demo is only for home")
@@ -385,12 +381,14 @@ pub fn screenshot(
         settings.invoke_select_section("Display and graphics".into());
     }
     if demo == Some("upscaling") {
-        // FSR 4 on, then Native render resolution on: FSR 4 says it was turned off; Native's details are open.
+        // The Upscaler on FSR 4 Quality with its details open; AMD frame generation on, then an lsfg-vk profile
+        // named, which turns AMD's off and says so.
         let settings = window.global::<launcher_ui::SettingsView>();
         settings.invoke_select_section("Display and graphics".into());
-        settings.invoke_edit_setting("VICTORY_FSR_4K".into(), "Quality".into());
-        settings.invoke_edit_setting("VICTORY_RENDER_SCALE".into(), "1".into());
-        settings.set_details_key("VICTORY_RENDER_SCALE".into());
+        settings.invoke_edit_setting("upscaler".into(), "FSR 4 Quality".into());
+        settings.invoke_edit_setting("VICTORY_FIDELITYFX_FRAMEGEN".into(), "1".into());
+        settings.invoke_edit_setting("LSFGVK_PROFILE".into(), "victory".into());
+        settings.set_details_key("upscaler".into());
     }
     if demo == Some("controller") {
         window

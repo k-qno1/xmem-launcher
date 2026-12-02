@@ -3,7 +3,8 @@
 # Only switches upstream main documents (README, run.conf.default) or reads (run.sh, the emulator's code,
 # patches/mesa.patch). Anything else goes in the advanced editor. Each entry:
 #   key      the environment variable written to run.conf
-#   group    game | display | upscaling | graphics | detail | performance | memory | diagnostics | audio | controller
+#   group    game | display | upscaling | framegen | graphics | detail | performance | memory | diagnostics | audio |
+#            controller
 #            (a page shows its groups in that order, each under its own heading)
 #   kind     bool | choice | int | resolution | text
 #   default  what upstream does when the variable is unset (the launcher writes nothing for the default)
@@ -13,6 +14,10 @@
 #   conflicts  optional: settings turned off when this one is turned on (listed on both sides)
 #   requires   optional: a setting that must be on for this one to do anything (the row is greyed out otherwise)
 #   write_default  optional: write the value even at the default (leaving it out means something else upstream)
+#   hidden   optional: no row of its own (a composite shows it)
+#   composite + sets  a launcher-side choice that writes other settings: `sets` maps each choice to the values it
+#            gives them (the ones not named go back to their defaults). Its own key is never written.
+#   caution  optional: a warning shown on the row whatever its value (a known upstream problem)
 #   source   where upstream reads or documents it
 # bool: on/off are the values written. choice: choices = values, choice_labels = their names (same order).
 
@@ -38,6 +43,7 @@ choice_labels = ["Don't skip", "Logos and intro", "Logos, intro and menus"]
 default = "0"
 label = "Skip movies"
 help = "Logos and intro skips the movies that play once. Logos, intro and menus also skips the moving menu backgrounds, which then stay dark."
+caution = "For now this also skips movies during play: upstream skips every movie that does not loop, not only the start-up ones."
 source = "README; crates/victory-hle/src/modules/bink.rs"
 
 [[setting]]
@@ -116,11 +122,32 @@ help = "Draw the HUD and menus on their own 4K layer over the game, so they keep
 details = "The game lays out its interface for a 3840 × 2160 screen. At a smaller output size it comes out too large and overlaps itself (half again too large at 1440p). This draws it at 4K on a layer of its own, composed over the scene, as a Series S does. At 1920 × 1080 the emulator already does this unless told not to. It works with FSR 4, and keeps the HUD sharp with frame generation. Uses a little more video memory."
 source = "README; run.conf.default; crates/victory-loader/src/resolution.rs, resolution/ui_plane.rs"
 
-# --- Upscaling: FSR 4, native render resolution and FSR for the game's upscaler exclude one another ---
+# --- Upscaling: one way at a time, so one choice; the switches it writes have no rows of their own ---
+
+[[setting]]
+key = "upscaler"
+group = "upscaling"
+kind = "choice"
+composite = true
+choices = ["game", "native", "fsr4-quality", "fsr4-balanced", "fsr4-performance", "fsr4-game"]
+choice_labels = ["Game's own", "Native (no upscaling)", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4, game's sizes"]
+default = "game"
+label = "Upscaler"
+help = "How the 3D scene is brought up to the output size."
+details = "Game's own: the game renders at 2/3 of the output size and upscales with its own upscaler (on a Series S, AMD FidelityFX from 720p).\nNative: renders at the output size itself, with no upscaling; sharpest, and about 2.25 times the work.\nFSR 4 Quality, Balanced and Performance: AMD's FSR 4 replaces the game's upscaler, rendering at 2/3, 1/1.7 or half of the output size; frame generation needs one of these.\nFSR 4, game's sizes: the game keeps its own sizes, and where it upscales with FidelityFX (the Series S profile does, 720p to 1080p) FSR 4 does that step instead.\nThe FSR 4 choices need AMD's FSR 4 files, which the launcher downloads with the next build."
+source = "README; apps/victory/src/fsr_4k.rs, run.rs; crates/victory-loader/src/resolution.rs"
+
+[setting.sets]
+native = { VICTORY_RENDER_SCALE = "1.0" }
+fsr4-quality = { VICTORY_FSR_4K = "quality" }
+fsr4-balanced = { VICTORY_FSR_4K = "balanced" }
+fsr4-performance = { VICTORY_FSR_4K = "performance" }
+fsr4-game = { VICTORY_FSR_HOST = "1" }
 
 [[setting]]
 key = "VICTORY_FSR_4K"
 group = "upscaling"
+hidden = true
 kind = "choice"
 choices = ["0", "quality", "balanced", "performance"]
 choice_labels = ["Off", "Quality", "Balanced", "Performance"]
@@ -129,12 +156,12 @@ label = "FSR 4"
 help = "Upscale to the output size with AMD's FSR 4 instead of the game's own upscaler."
 details = "FSR 4 renders the scene smaller and upscales it to the output size: Quality from 2/3 of it, Balanced from 1/1.7, Performance from half. With Game's saved size as the output, it upscales to 3840 × 2160. It replaces the game's own upscaler, so it turns off Native render resolution and FSR 4 for the game's upscaler. Needs AMD's FSR 4 files, which the launcher downloads with the next build."
 needs = "fsr4"
-conflicts = ["VICTORY_RENDER_SCALE", "VICTORY_FSR_HOST"]
 source = "README; run.conf.default; apps/victory/src/fsr_4k.rs, run.rs"
 
 [[setting]]
 key = "VICTORY_RENDER_SCALE"
 group = "upscaling"
+hidden = true
 kind = "bool"
 on = "1.0"
 off = ""
@@ -143,12 +170,12 @@ also = { VICTORY_UPSCALER = "6" }
 label = "Native render resolution"
 help = "Render the scene at the full output size instead of 2/3 of it. Sharper, and much heavier on the card."
 details = "The game normally renders at 2/3 of the output size and upscales, with its own upscaler or, on a Series S, AMD FidelityFX. This renders at the output size itself, about 2.25 times the pixels, with the game's own upscaler (VICTORY_RENDER_SCALE=1.0 and VICTORY_UPSCALER=6). It is not the same as Game's saved size, which only picks the output size. FSR 4 replaces the game's upscaler, so turning this on turns FSR 4 off."
-conflicts = ["VICTORY_FSR_4K", "VICTORY_FSR_HOST"]
 source = "crates/victory-loader/src/resolution.rs (VICTORY_RENDER_SCALE, VICTORY_UPSCALER); apps/victory/src/run.rs"
 
 [[setting]]
 key = "VICTORY_FSR_HOST"
 group = "upscaling"
+hidden = true
 kind = "bool"
 on = "1"
 off = "0"
@@ -157,12 +184,11 @@ label = "FSR 4 for the game's upscaler"
 help = "Where the game upscales with AMD FidelityFX, FSR 4 does it instead, at the game's own sizes."
 details = "On a Series S profile the game upscales 720p to 1080p with FidelityFX; this hands that work to FSR 4. Unlike FSR 4 above, it changes neither the output size nor the render size. It cannot work with FSR 4 above (which replaces the game's upscaler) or Native render resolution (which bypasses FidelityFX), so turning it on turns those off. Needs AMD's FSR 4 files."
 needs = "fsr4"
-conflicts = ["VICTORY_FSR_4K", "VICTORY_RENDER_SCALE"]
 source = "README; run.conf.default; apps/victory/src/run.rs"
 
 [[setting]]
 key = "VICTORY_FIDELITYFX_FRAMEGEN"
-group = "upscaling"
+group = "framegen"
 kind = "bool"
 on = "1"
 off = "0"
@@ -202,7 +228,7 @@ source = "README; crates/victory-gpu/src/host.rs"
 
 [[setting]]
 key = "LSFGVK_PROFILE"
-group = "upscaling"
+group = "framegen"
 kind = "text"
 default = ""
 label = "lsfg-vk profile"
@@ -213,7 +239,7 @@ source = "README; run.sh; apps/victory/src/run.rs"
 
 [[setting]]
 key = "LSFG_PROCESS"
-group = "upscaling"
+group = "framegen"
 kind = "text"
 default = ""
 label = "lsfg-vk 1.0 entry"

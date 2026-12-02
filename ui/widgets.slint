@@ -310,22 +310,26 @@ export component CardRow inherits Rectangle {
     }
 }
 
-// 52 × 30 toggle pill with a 22 px knob.
+// 52 × 30 toggle pill with a 22 px knob; `small`: 36 × 20 with a 14 px knob, for headers.
 export component Toggle inherits Pressable {
     in property <bool> checked;
     in property <string> label;
+    in property <bool> small: false;
     callback toggled(bool);
-    width: Ink.toggle-width; height: Ink.toggle-height;
-    feedback-radius: 15px;
+    property <length> knob-size: root.small ? 14px : 22px;
+    property <length> inset: root.small ? 3px : 4px;
+    width: root.small ? 36px : Ink.toggle-width; height: root.small ? 20px : Ink.toggle-height;
+    feedback-radius: root.height / 2;
     accessible-role: AccessibleRole.checkbox; accessible-label: Locale.t(root.label); accessible-checked: checked;
     Rectangle {
-        border-radius: 15px;
+        border-radius: root.height / 2;
         // Greyed out, the track stays visible (a well with an outline) so the control reads as there but unavailable.
         background: root.enabled ? (root.checked ? Ink.accent : Ink.line) : Ink.well;
         border-width: root.enabled ? 0px : 1px; border-color: Ink.line;
         animate background { duration: 160ms; }
         knob := Rectangle {
-            x: root.checked ? 26px : 4px; y: 4px; width: 22px; height: 22px; border-radius: 11px;
+            x: root.checked ? root.width - root.inset - root.knob-size : root.inset; y: root.inset;
+            width: root.knob-size; height: root.knob-size; border-radius: root.knob-size / 2;
             background: root.enabled ? (root.checked ? Ink.on-accent : Ink.muted) : Ink.disabled;
             animate x { duration: 160ms; easing: ease-out; }
         }
@@ -374,10 +378,16 @@ export component NumberField inherits TextField { input-type: InputType.number; 
 export component Select inherits Rectangle {
     in property <bool> enabled: true;
     in property <[string]> model;
-    in-out property <string> current-value;
+    // What the setting holds. The page sets it after a choice is saved; the Select never keeps a value of its own,
+    // so a choice that was refused, or turned off by another setting, shows as it really is.
+    in property <string> current-value;
     callback selected(string);
     height: 44px; background: Ink.well; border-width: 1px; border-color: Ink.line; border-radius: 6px;
-    ComboBox { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; opacity: 0; enabled: root.enabled; model: root.model; current-value: root.current-value; selected(value) => { root.current-value = value; root.selected(value); } }
+    changed current-value => { box.current-value = root.current-value; }
+    box := ComboBox { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; opacity: 0; enabled: root.enabled; model: root.model; current-value: root.current-value; selected(value) => { root.selected(value); } }
+    // The pointer cursor, as on every other control: Slint's ComboBox keeps the arrow, so a click lands here and
+    // opens its list.
+    if root.enabled: TouchArea { mouse-cursor: pointer; clicked => { box.focus(); box.accessible-action-expand(); } }
     Text { x: 14px; width: parent.width - 48px; height: parent.height; text: Locale.t(root.current-value); color: root.enabled ? Ink.text : Ink.disabled; font-size: 15px; vertical-alignment: center; accessible-role: AccessibleRole.none; }
     Path { x: parent.width - 30px; y: 15px; width: 12px; height: 12px; commands: "M 1 3 L 6 8 L 11 3"; stroke: Ink.muted; stroke-width: 1.8px; }
 }

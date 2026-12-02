@@ -207,6 +207,55 @@ impl Opens {
     }
 }
 
+/// Points the launcher's shortcuts that start one of `retired` (paths an older layout used) at `launch` instead.
+pub fn follow_shortcuts(retired: &[PathBuf], launch: &Path) -> Result<()> {
+    if retired.is_empty() {
+        return Ok(());
+    }
+    follow_shortcuts_in(&Folders::discover()?, retired, launch)
+}
+
+fn follow_shortcuts_in(folders: &Folders, retired: &[PathBuf], launch: &Path) -> Result<()> {
+    let to = format!("Exec={}", quote_desktop(launch)?);
+    let from: Vec<String> = retired
+        .iter()
+        .filter_map(|path| Some(format!("Exec={}", quote_desktop(path).ok()?)))
+        .collect();
+    for dir in [
+        Some(folders.applications.as_path()),
+        folders.desktop.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let ours = name == "xmem-launcher.desktop"
+                || (name.starts_with("xmem-play-") && name.ends_with(".desktop"));
+            let Ok(text) = fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            if !ours {
+                continue;
+            }
+            let changed: String = text
+                .lines()
+                .map(
+                    |line| match from.iter().find(|old| line.starts_with(old.as_str())) {
+                        Some(old) => format!("{to}{}\n", &line[old.len()..]),
+                        None => format!("{line}\n"),
+                    },
+                )
+                .collect();
+            if changed != text {
+                crate::fsx::write_atomic(&entry.path(), changed.as_bytes())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether the shortcut is there.
 pub fn shortcut_exists(folders: &Folders, opens: &Opens, place: Place) -> bool {
     folders
@@ -411,5 +460,47 @@ mod tests {
             name: "x".into(),
         };
         assert!(set_shortcut(&no_desktop, &odd, Place::Menu, &exe, true).is_err());
+    }
+
+    #[test]
+    fn shortcuts_that_started_a_retired_path_start_the_fixed_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folders = Folders {
+            applications: tmp.path().join("applications"),
+            desktop: Some(tmp.path().join("Desktop")),
+            icons: tmp.path().join("icons"),
+        };
+        fs::create_dir_all(&folders.applications).unwrap();
+        fs::create_dir_all(folders.desktop.as_ref().unwrap()).unwrap();
+        let link = tmp.path().join("Games/xmem-launcher-latest.AppImage");
+        let fixed = tmp.path().join("Games/xmem-launcher.AppImage");
+        let play = Opens::Play {
+            id: "p-1".into(),
+            name: "Main".into(),
+        };
+        set_shortcut(&folders, &Opens::Launcher, Place::Menu, &link, true).unwrap();
+        set_shortcut(&folders, &play, Place::Desktop, &link, true).unwrap();
+        fs::write(
+            folders.applications.join("other.desktop"),
+            format!("Exec=\"{}\"\n", link.display()),
+        )
+        .unwrap();
+        follow_shortcuts_in(&folders, std::slice::from_ref(&link), &fixed).unwrap();
+        let menu = fs::read_to_string(folders.applications.join("xmem-launcher.desktop")).unwrap();
+        assert!(
+            menu.contains(&format!("Exec=\"{}\"\n", fixed.display())),
+            "{menu}"
+        );
+        let game =
+            fs::read_to_string(folders.desktop.unwrap().join("xmem-play-p-1.desktop")).unwrap();
+        assert!(
+            game.contains(&format!(
+                "Exec=\"{}\" --play --profile p-1",
+                fixed.display()
+            )),
+            "{game}"
+        );
+        let other = fs::read_to_string(folders.applications.join("other.desktop")).unwrap();
+        assert!(other.contains("latest"), "not ours: left alone");
     }
 }

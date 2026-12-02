@@ -67,9 +67,12 @@ build.
 - **Install:** copies the AppImage to `~/.local/share/xmem-launcher/` and adds it to your applications menu.
   Data lives in `~/.local/share/xmem-launcher/` and caches in `~/.cache/xmem-launcher/`. Both follow
   `XDG_DATA_HOME` and `XDG_CACHE_HOME`.
-- **Run portable:** keeps everything in an `XmemLauncher/` folder beside the AppImage. Updates are saved beside it
-  under their own version's name, and `xmem-launcher-latest.AppImage` always links to the one in use. The Steam
-  tile and shortcuts start that link. The version you updated from stays for Settings → Updates → Roll back.
+- **Run portable:** renames the AppImage to `xmem-launcher.AppImage` and keeps everything else in an
+  `XmemLauncher/` folder beside it, so the folder holds just those two.
+
+Either way, an update replaces `xmem-launcher.AppImage` where it is, so the Steam tile and shortcuts keep working.
+The version it replaced is kept inside the launcher's data folder for Settings → Updates → Roll back. If you
+download a newer AppImage yourself and start it, it takes the place of the old one in the same way.
 
 Each release is signed. [RELEASING.md](RELEASING.md) shows how to check an AppImage with `packaging/verify.sh`.
 

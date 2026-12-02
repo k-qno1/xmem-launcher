@@ -202,12 +202,13 @@ fn current_build_version(channel: Channel) -> Option<(u64, u64, u64)> {
 
 /// Job form for `JobKind::LauncherUpdate`; pass the job's sink, id, and cancellation token.
 pub fn install_job(
+    paths: &crate::paths::Paths,
     release: &Release,
     job: JobId,
     sink: &EventSink,
     cancel: &CancelToken,
 ) -> Result<Outcome> {
-    match install_inner(release, sink, job, cancel) {
+    match install_inner(paths, release, sink, job, cancel) {
         Ok(()) => Ok(Outcome::Done),
         Err(_) if cancel.is_cancelled() => Ok(Outcome::Cancelled),
         Err(error) => Err(error),
@@ -215,22 +216,17 @@ pub fn install_job(
 }
 
 fn install_inner(
+    paths: &crate::paths::Paths,
     release: &Release,
     sink: &EventSink,
     job: JobId,
     cancel: &CancelToken,
 ) -> Result<()> {
-    let appimage = files::running()
+    let running = files::running()
         .context("Launcher self-update requires running from an absolute APPIMAGE path.")?;
-    let activated = install_to(
-        release,
-        &appimage,
-        sink,
-        job,
-        cancel,
-        RELEASE_KEYS,
-        &agent(),
-    )?;
+    let layout = files::Layout::of(paths, &running)
+        .context("Updates apply to an installed or portable launcher.")?;
+    let activated = install_to(release, &layout, sink, job, cancel, RELEASE_KEYS, &agent())?;
     *next_image().lock().unwrap() = Some(activated);
     Ok(())
 }
@@ -244,13 +240,14 @@ fn next_image() -> &'static std::sync::Mutex<Option<PathBuf>> {
 
 fn install_to(
     release: &Release,
-    current: &Path,
+    layout: &files::Layout,
     sink: &EventSink,
     job: JobId,
     cancel: &CancelToken,
     keyring: &str,
     agent: &ureq::Agent,
 ) -> Result<PathBuf> {
+    let current = &layout.home;
     ensure!(current.is_absolute(), "AppImage path must be absolute.");
     ensure!(
         !parse_tag(&release.tag, release.channel).is_none(),
@@ -258,22 +255,9 @@ fn install_to(
     );
     let parent = current.parent().context("AppImage path has no parent")?;
     fs::create_dir_all(parent)?;
-    let name = current
-        .file_name()
-        .context("AppImage path has no filename")?
-        .to_string_lossy();
-    // Release-named: the new version is written beside this one (`files`); otherwise over it.
-    let target = files::update_target(current, &release.tag);
-    let target_name = target
-        .file_name()
-        .context("AppImage path has no filename")?
-        .to_string_lossy()
-        .into_owned();
-    let new = parent.join(format!("{target_name}.new"));
-    let partial = parent.join(format!("{target_name}.new.part"));
-    let old = parent.join(format!("{name}.old"));
-    let lock_path = parent.join(format!("{name}.update-lock"));
-    let _lock = Lock::acquire(&lock_path)?;
+    let new = layout.staged();
+    let partial = layout.partial();
+    let _lock = layout.acquire()?;
     ensure_keyring_configured(keyring)?;
     let result = (|| {
         check_cancel(cancel)?;
@@ -297,17 +281,15 @@ fn install_to(
             .context("make downloaded AppImage executable")?;
         self_check(&new)?;
         check_cancel(cancel)?;
-        if target != current {
-            fs::rename(&new, &target).context("activate downloaded AppImage")?;
-            files::after_update(current, &target)?;
-            return Ok(target.clone());
+        // The version in use becomes the rollback, out of sight; the new one takes its name.
+        let previous = layout.previous();
+        if current.exists() {
+            files::move_file(current, &previous).context("keep current AppImage for rollback")?;
         }
-        if old.exists() {
-            fs::remove_file(&old).context("remove previous rollback image")?;
-        }
-        fs::rename(current, &old).context("keep current AppImage for rollback")?;
         if let Err(error) = fs::rename(&new, current) {
-            let _ = fs::rename(&old, current);
+            if previous.exists() {
+                let _ = files::move_file(&previous, current);
+            }
             return Err(error).context("activate downloaded AppImage");
         }
         Ok(current.to_path_buf())
@@ -511,10 +493,12 @@ pub fn restart() -> Result<()> {
 }
 
 /// `--rollback` and Settings' Roll back: return to the previous version (`files::rollback`); `restart` opens it.
-pub fn rollback() -> Result<()> {
+pub fn rollback(paths: &crate::paths::Paths) -> Result<()> {
     let current =
         files::running().context("Launcher rollback requires an absolute APPIMAGE path.")?;
-    let restored = files::rollback(&current)?;
+    let layout = files::Layout::of(paths, &current)
+        .context("Rollback applies to an installed or portable launcher.")?;
+    let restored = files::rollback(&layout)?;
     *next_image().lock().unwrap() = Some(restored);
     Ok(())
 }
@@ -592,6 +576,14 @@ impl Drop for Lock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A layout in `dir`: the AppImage by its fixed name, the rollback in a folder beside it.
+    fn layout(dir: &Path) -> files::Layout {
+        files::Layout {
+            home: dir.join(files::FIXED_NAME),
+            rollback: dir.join("launcher/rollback"),
+        }
+    }
     use p256::ecdsa::SigningKey;
     use p256::ecdsa::signature::Signer;
     use p256::pkcs8::EncodePublicKey;
@@ -652,8 +644,8 @@ mod tests {
     #[test]
     fn install_refuses_empty_keyring_without_touching_current_and_rollback_swaps() {
         let dir = tempfile::tempdir().unwrap();
-        let current = dir.path().join("launcher.AppImage");
-        fs::write(&current, b"old").unwrap();
+        let layout = layout(dir.path());
+        fs::write(&layout.home, b"old").unwrap();
         let release = Release {
             tag: "v0.1.1".into(),
             channel: Channel::Stable,
@@ -664,7 +656,7 @@ mod tests {
         };
         let err = install_to(
             &release,
-            &current,
+            &layout,
             &EventSink::new(|_| {}),
             JobId(1),
             &CancelToken::new(),
@@ -673,15 +665,12 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("no release key"));
-        assert_eq!(fs::read(&current).unwrap(), b"old");
-        assert!(files::rollback(&current).is_err());
-        fs::write(dir.path().join("launcher.AppImage.old"), b"previous").unwrap();
-        files::rollback(&current).unwrap();
-        assert_eq!(fs::read(&current).unwrap(), b"previous");
-        assert_eq!(
-            fs::read(dir.path().join("launcher.AppImage.new")).unwrap(),
-            b"old"
-        );
+        assert_eq!(fs::read(&layout.home).unwrap(), b"old");
+        assert!(files::rollback(&layout).is_err());
+        fs::write(layout.previous(), b"previous").unwrap();
+        files::rollback(&layout).unwrap();
+        assert_eq!(fs::read(&layout.home).unwrap(), b"previous");
+        assert_eq!(fs::read(layout.previous()).unwrap(), b"old");
     }
 
     fn listed(tag: &str, draft: bool, prerelease: bool) -> ListedRelease {
@@ -824,7 +813,8 @@ mod tests {
     fn full_install_swaps_only_after_signature_checksum_and_self_check() {
         for succeeds in [true, false] {
             let dir = tempfile::tempdir().unwrap();
-            let current = dir.path().join("launcher.AppImage");
+            let layout = layout(dir.path());
+            let current = layout.home.clone();
             fs::write(&current, b"old image").unwrap();
             let script = if succeeds {
                 b"#!/bin/sh\n[ \"$1\" = \"--self-check\" ] && exit 0\nexit 0\n".to_vec()
@@ -839,7 +829,7 @@ mod tests {
             let ring = format!("{{\"keys\":[\"{pubkey}\"]}}");
             let result = install_to(
                 &release,
-                &current,
+                &layout,
                 &EventSink::new(|_| {}),
                 JobId(7),
                 &CancelToken::new(),
@@ -852,64 +842,26 @@ mod tests {
             if succeeds {
                 result.unwrap();
                 assert_eq!(fs::read(&current).unwrap(), script);
+                assert_eq!(fs::read(layout.previous()).unwrap(), b"old image");
                 assert_eq!(
-                    fs::read(dir.path().join("launcher.AppImage.old")).unwrap(),
-                    b"old image"
+                    fs::read_dir(dir.path()).unwrap().count(),
+                    2,
+                    "the AppImage and the launcher folder: no .old or .new beside it"
                 );
             } else {
                 assert!(result.unwrap_err().to_string().contains("self-check"));
                 assert_eq!(fs::read(&current).unwrap(), b"old image");
-                assert!(!dir.path().join("launcher.AppImage.new").exists());
+                assert!(!layout.staged().exists());
+                assert!(layout.rollback_image().is_none());
             }
         }
     }
 
     #[test]
-    fn a_release_named_appimage_updates_beside_itself() {
-        let dir = tempfile::tempdir().unwrap();
-        let current = dir.path().join("xmem-launcher-v0.1.0-x86_64.AppImage");
-        fs::write(&current, b"0.1.0").unwrap();
-        let script = b"#!/bin/sh\nexit 0\n".to_vec();
-        let key = SigningKey::from_bytes((&[19u8; 32]).into()).unwrap();
-        let digest = format!("{:x}", Sha256::digest(&script));
-        let sums = format!("{digest}  xmem-launcher-v0.1.1-x86_64.AppImage\n").into_bytes();
-        let (pubkey, sig) = signed(&key, &sums);
-        let (release, servers) = update_server(script.clone(), sums, sig);
-        let ring = format!("{{\"keys\":[\"{pubkey}\"]}}");
-        let activated = install_to(
-            &release,
-            &current,
-            &EventSink::new(|_| {}),
-            JobId(9),
-            &CancelToken::new(),
-            &ring,
-            &agent(),
-        )
-        .unwrap();
-        for server in servers {
-            server.join().unwrap();
-        }
-        assert_eq!(
-            activated,
-            dir.path().join("xmem-launcher-v0.1.1-x86_64.AppImage")
-        );
-        assert_eq!(fs::read(&activated).unwrap(), script);
-        assert_eq!(fs::read(&current).unwrap(), b"0.1.0");
-        assert_eq!(
-            fs::read_link(dir.path().join(files::LATEST_LINK)).unwrap(),
-            Path::new("xmem-launcher-v0.1.1-x86_64.AppImage")
-        );
-        assert!(
-            !dir.path()
-                .join("xmem-launcher-v0.1.0-x86_64.AppImage.old")
-                .exists()
-        );
-    }
-
-    #[test]
     fn checksum_mismatch_is_refused_before_swap() {
         let dir = tempfile::tempdir().unwrap();
-        let current = dir.path().join("launcher.AppImage");
+        let layout = layout(dir.path());
+        let current = layout.home.clone();
         fs::write(&current, b"old").unwrap();
         let key = SigningKey::from_bytes((&[13u8; 32]).into()).unwrap();
         let sums =
@@ -920,7 +872,7 @@ mod tests {
         assert!(
             install_to(
                 &release,
-                &current,
+                &layout,
                 &EventSink::new(|_| {}),
                 JobId(3),
                 &CancelToken::new(),
@@ -933,7 +885,7 @@ mod tests {
             server.join().unwrap();
         }
         assert_eq!(fs::read(current).unwrap(), b"old");
-        assert!(!dir.path().join("launcher.AppImage.new").exists());
+        assert!(!layout.staged().exists());
     }
 
     #[test]

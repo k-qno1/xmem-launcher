@@ -1,6 +1,7 @@
 // First-run setup wizard. Keep SetupView and SetupPage: main.slint exports both.
 import { Ink, Locale, Action, ActionKind, Heading, Body, Pressable, RadioRow, Card, Mono, Icon, TextField, TextLink, Toggle } from "widgets.slint";
 import { ScrollView } from "std-widgets.slint";
+import { HomeView } from "home.slint";
 
 export global SetupView {
     in-out property <int> step: 1;
@@ -122,6 +123,14 @@ export component SetupPage inherits Rectangle {
                 width: parent.width > 840px ? 720px : parent.width - 88px;
                 height: parent.height - 56px;
                 spacing: 20px;
+                // A newer launcher, offered before setting up with this one (Home shows the same banner).
+                if HomeView.launcher-update != "": Rectangle { vertical-stretch: 0; background: Ink.selected; border-radius: 8px; HorizontalLayout {
+                    padding: 12px; spacing: 10px;
+                    Body { text: HomeView.launcher-update; color: Ink.text; horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; }
+                    if !HomeView.launcher-update-busy: Action { icon: "download"; label: Locale.t("Update launcher"); kind: ActionKind.primary; activate => { HomeView.update-launcher(); } }
+                    if HomeView.launcher-update-busy: Body { text: HomeView.launcher-update-progress > 0 ? Locale.fill(Locale.t("Updating launcher: {percent}%"), "percent", "" + HomeView.launcher-update-progress) : Locale.t("Updating launcher…"); color: Ink.text; vertical-alignment: center; }
+                    if HomeView.launcher-update-status != "": Body { text: Locale.t(HomeView.launcher-update-status); color: Ink.warn-text; vertical-alignment: center; }
+                } }
                 HorizontalLayout {
                     spacing: 0px;
                     VerticalLayout {
@@ -335,7 +344,7 @@ export component SetupPage inherits Rectangle {
                         VerticalLayout {
                             horizontal-stretch: 1; alignment: center; spacing: 4px;
                             Text { text: Locale.t("Include FSR 4"); color: Ink.text; font-size: 15px; font-weight: 600; }
-                            Text { text: Locale.t("Download AMD's FSR 4 files with every build, so 4K upscaling works without a rebuild."); color: Ink.muted; font-size: 14px; wrap: word-wrap; }
+                            Text { text: Locale.t("Download AMD's FSR 4 files with every build, so choosing FSR 4 later needs no rebuild."); color: Ink.muted; font-size: 14px; wrap: word-wrap; }
                         }
                         VerticalLayout { alignment: center; Toggle { label: "Include FSR 4"; checked: SetupView.include-fsr4; toggled(value) => { SetupView.include-fsr4 = value; SetupView.include-fsr4-changed(value); } } }
                     } }
