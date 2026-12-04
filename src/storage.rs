@@ -192,6 +192,40 @@ pub fn clean_build_files(paths: &Paths) -> Result<u64> {
     clean(paths, &[row])
 }
 
+/// Clear Mesa's Meson configuration after installing build dependencies. Meson caches detected libraries, so a
+/// build that failed before a missing dependency was installed can keep failing until this directory is removed.
+pub fn clean_mesa_build_dir(paths: &Paths) -> Result<()> {
+    let build = paths.source().join("deps/mesa/build");
+    match fs::symlink_metadata(&build) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            fs::remove_dir_all(&build).with_context(|| {
+                format!(
+                    "could not remove Mesa's Meson build directory at {}",
+                    build.display()
+                )
+            })?;
+        }
+        Ok(_) => {
+            fs::remove_file(&build).with_context(|| {
+                format!(
+                    "could not remove Mesa's Meson build path at {}",
+                    build.display()
+                )
+            })?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "could not inspect Mesa's Meson build directory at {}",
+                    build.display()
+                )
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The build files' size now, for Rebuild from scratch's question.
 pub fn build_files_bytes(paths: &Paths) -> u64 {
     usage(paths)
@@ -284,6 +318,38 @@ mod tests {
     use crate::profiles::{Profile, ProfileId};
     use crate::testkit::TempHome;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn cleaning_mesa_build_dir_removes_only_the_meson_cache() {
+        let home = TempHome::new();
+        let mesa = home.paths.source().join("deps/mesa");
+        let build = mesa.join("build");
+        fs::create_dir_all(build.join("meson-private")).unwrap();
+        fs::write(build.join("meson-private/coredata.dat"), "stale").unwrap();
+        fs::write(mesa.join("meson.build"), "source").unwrap();
+
+        clean_mesa_build_dir(&home.paths).unwrap();
+
+        assert!(!build.exists());
+        assert!(mesa.join("meson.build").exists());
+        clean_mesa_build_dir(&home.paths).unwrap(); // No cache is a successful no-op.
+    }
+
+    #[test]
+    fn cleaning_mesa_build_dir_does_not_follow_a_symlink() {
+        let home = TempHome::new();
+        let outside = home.dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep"), "safe").unwrap();
+        let build = home.paths.source().join("deps/mesa/build");
+        fs::create_dir_all(build.parent().unwrap()).unwrap();
+        symlink(&outside, &build).unwrap();
+
+        clean_mesa_build_dir(&home.paths).unwrap();
+
+        assert!(!build.exists());
+        assert!(outside.join("keep").exists());
+    }
 
     #[test]
     fn usage_counts_categories_and_does_not_follow_symlinks() {

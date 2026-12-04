@@ -492,6 +492,7 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
     {
         let weak = window.as_weak();
         let model = model.clone();
+        let paths = ctx.paths.clone();
         window.global::<LaunchView>().on_install_tools(move || {
             let Some(plan) = model.borrow().install_plan.clone() else {
                 return;
@@ -520,6 +521,7 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
                 render(&w, &model.borrow());
             }
             let weak_done = weak.clone();
+            let paths_done = paths.clone();
             std::thread::spawn(move || {
                 let result = plan.run();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -532,10 +534,16 @@ pub fn install(window: &AppWindow, ctx: &Rc<AppContext>) {
                         let ui = w.global::<LaunchView>();
                         use crate::builder::toolchain::Installed;
                         let (message, installed) = match result {
-                            Installed::Done => (
-                                "Dependencies installed. Go back home and retry the build.",
-                                true,
-                            ),
+                            Installed::Done => match crate::storage::clean_mesa_build_dir(&paths_done) {
+                                Ok(()) => (
+                                    "Dependencies installed. Go back home and retry the build.",
+                                    true,
+                                ),
+                                Err(_) => (
+                                    "Dependencies installed, but Mesa's build directory could not be cleared. Check the launcher log before retrying.",
+                                    false,
+                                ),
+                            },
                             Installed::Refused => ("Administrator approval was cancelled.", false),
                             Installed::Failed => (
                                 "The package manager could not install all dependencies.",

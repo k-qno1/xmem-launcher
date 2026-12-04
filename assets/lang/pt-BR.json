@@ -243,6 +243,7 @@
   "The package manager could not install all dependencies.": "O gerenciador de pacotes não conseguiu instalar todas as dependências.",
   "Could not start the privileged package manager.": "Não foi possível iniciar o gerenciador de pacotes com privilégios.",
   "Dependencies installed. Go back home and retry the build.": "Dependências instaladas. Volte ao início e tente compilar novamente.",
+  "Dependencies installed, but Mesa's build directory could not be cleared. Check the launcher log before retrying.": "Dependências instaladas, mas não foi possível limpar o diretório de compilação do Mesa. Confira o registro do inicializador antes de tentar novamente.",
   "Kept": "Manter",
   "Language": "Idioma",
   "Launcher channel": "Canal do inicializador",
